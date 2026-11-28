@@ -120,17 +120,17 @@ static inline const void *pointer_offset(const void *ptr, int n)
   {                                                                                      \
     return T(uint64_t(a) ^ uint64_t(b));                                                 \
   }                                                                                      \
-  static constexpr T operator^=(T a, T flag)                                             \
+  static constexpr T &operator^=(T &a, T flag)                                           \
   {                                                                                      \
-    return T(uint64_t(a) ^ uint64_t(flag));                                              \
+    return a = T(uint64_t(a) ^ uint64_t(flag));                                          \
   }                                                                                      \
-  static constexpr T operator|=(T a, T flag)                                             \
+  static constexpr T &operator|=(T &a, T flag)                                           \
   {                                                                                      \
-    return T(uint64_t(a) | uint64_t(flag));                                              \
+    return a = T(uint64_t(a) | uint64_t(flag));                                          \
   }                                                                                      \
-  static constexpr T operator&=(T a, T flag)                                             \
+  static constexpr T &operator&=(T &a, T flag)                                           \
   {                                                                                      \
-    return T(uint64_t(a) & uint64_t(flag));                                              \
+    return a = T(uint64_t(a) & uint64_t(flag));                                          \
   }
 
 /**

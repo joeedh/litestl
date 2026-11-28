@@ -362,6 +362,28 @@ public:
     return *this;
   }
 
+  /**
+   * Exact component-wise equality, with the scalar's own `==`: for floats,
+   * -0.0 equals 0.0 and a vector holding a NaN is unequal to itself.
+   *
+   * Also needed so that `a == b` never falls back to converting both sides
+   * through `operator T *()` and comparing the addresses of the arrays.
+   */
+  constexpr bool operator==(const Vec &b) const
+  {
+    for (int i = 0; i < vec_size; i++) {
+      if (!(vec_[i] == b.vec_[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  constexpr bool operator!=(const Vec &b) const
+  {
+    return !(*this == b);
+  }
+
   /** Implicit conversion to a raw pointer to the underlying array. */
   operator T *()
   {

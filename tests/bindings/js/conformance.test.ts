@@ -187,6 +187,18 @@ describe(`binding conformance (${backend.kind})`, () => {
     assert.equal(fx.liveShapes(), before)
   })
 
+  test('disposing a borrowed wrapper detaches it', () => {
+    const shared = fx.sharedShape()!
+    const origin = shared.origin
+    assert.equal(fx.vecLength(origin), Math.hypot(origin.x, origin.y))
+    origin[Symbol.dispose]()
+    shared[Symbol.dispose]()
+    assert.throws(() => shared.id, /disposed/, 'a member of a detached wrapper')
+    assert.throws(() => origin.x, /disposed/)
+    assert.throws(() => fx.vecLength(origin), /disposed/, 'a detached wrapper as an argument')
+    assert.equal(fx.sharedShape()!.id, 99, 'the object itself is untouched')
+  })
+
   test('embedded members: structs, arrays, pointers, strings, vectors', () => {
     using s = fx.makeShape(1)!
     assert.equal(s.weight, 1.5)

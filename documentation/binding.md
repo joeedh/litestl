@@ -542,6 +542,10 @@ Behaviour both backends share:
   pointers own their object. `[Symbol.dispose]()` or garbage collection runs the
   destructor and `alloc::release`. Members, borrowed returns and vector or array
   elements are live views that never free.
+- **Detaching.** `[Symbol.dispose]()` on a view (a member, a borrowed return, an
+  element) frees nothing, but detaches the wrapper: reading or writing its members,
+  calling its methods and passing it as an argument then throw. A host uses this to
+  retire a view of an object it is about to destroy.
 - **Argument checks.** A wrong argument count, a wrong scalar type, the wrong
   struct type, a null non-null pointer or an unknown selector throws a
   `TypeError`.

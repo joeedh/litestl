@@ -39,6 +39,7 @@
 #include "../util/rc_buffer.h"
 #include "../util/span.h"
 #include "../util/vector.h"
+#include "write_guard.h"
 
 #ifndef LITESTL_ATTR_CHECKS
 #ifdef NDEBUG
@@ -138,6 +139,9 @@ template <ColumnValue T> class PagedStore {
   T default_{};
   mutable uint64_t version_ = 0;
   mutable bool dirty_ = true;
+#if LITESTL_WRITE_GUARD
+  GuardLink guard_; /* write_guard.h: unbound on copy/move, checked on assignment */
+#endif
 
 #if LITESTL_ATTR_CHECKS
   static uint64_t checksum(const T *p, uint32_t n)
@@ -164,6 +168,9 @@ template <ColumnValue T> class PagedStore {
 
   void touch()
   {
+#if LITESTL_WRITE_GUARD
+    guard_.check("a column write");
+#endif
     dirty_ = true;
   }
 
@@ -296,6 +303,23 @@ public:
   const T &default_value() const
   {
     return default_;
+  }
+
+  /** Binds the store to an owner's guard (write_guard.h); null unbinds. A
+   * no-op in builds without LITESTL_WRITE_GUARD. */
+  void bind_guard([[maybe_unused]] const WriteGuard *g)
+  {
+#if LITESTL_WRITE_GUARD
+    guard_.bind(g);
+#endif
+  }
+  const WriteGuard *guard() const
+  {
+#if LITESTL_WRITE_GUARD
+    return guard_.get();
+#else
+    return nullptr;
+#endif
   }
 
   /** Version stamp; changes (to a never-before-seen value) after any mutation. */

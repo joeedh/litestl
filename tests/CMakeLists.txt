@@ -102,6 +102,7 @@ test(test_attr_pool.cc attr)
 test_long(test_attr_pool_model.cc attr)
 test(test_attr_pool_threads.cc attr)
 test(test_attr_pool_digest.cc attr)
+test(test_attr_write_guard.cc attr)
 # Compile-fail tests: each snippet must be rejected by the compiler with the
 # expected diagnostic (attr schemas hoist attribute shape errors to compile
 # time). The control snippet must compile, proving the include setup.

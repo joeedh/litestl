@@ -59,6 +59,20 @@ public:
   {
     return std::string_view(cols_[int(i)].name.c_str());
   }
+  /** Binds the group and its columns, and columns added later, to an owner's
+   * write guard (write_guard.h); null unbinds. Copies and moved-to new groups
+   * start unbound; assigning to a bound group is a checked mutation and binds
+   * the columns it brings. A no-op without LITESTL_WRITE_GUARD. */
+  void bind_guard(const WriteGuard *g);
+  const WriteGuard *guard() const
+  {
+#if LITESTL_WRITE_GUARD
+    return guard_.get();
+#else
+    return nullptr;
+#endif
+  }
+
   /** Changes whenever columns are added, removed or replaced (by read()). */
   uint64_t schema_version() const
   {
@@ -81,6 +95,23 @@ public:
   Col *ensure(std::string_view name, const typename Col::value_type &def = {}, ColumnFlags flags = {})
   {
     return static_cast<Col *>(ensure_impl(name, Col::static_type(), &def, flags, false));
+  }
+
+  /** ensure() for a column type known at run time (@p def holds
+   * type.value_size bytes): the existing column if everything matches, a new
+   * dynamic column if the name is free, else null. */
+  ColumnBase *ensure_any(std::string_view name, const ColumnType &type, const void *def, ColumnFlags flags = {})
+  {
+    return ensure_impl(name, type, def, flags, false);
+  }
+  /** Sets the schema stamp back to one this group's schema had before: an
+   * undo system redoing a column add restores the exact stamp it recorded,
+   * so stamps recorded after the add still match. A checked mutation under a
+   * write guard. */
+  void restore_schema_version(uint64_t v)
+  {
+    check_guard("a schema stamp restore");
+    schema_version_ = v;
   }
 
   /** Adds a builtin column; null once any dynamic column exists or the name
@@ -186,6 +217,10 @@ private:
                           const void *def,
                           ColumnFlags flags,
                           bool builtin);
+  /* checks the guard (schema changes, assignment) and binds new columns */
+  void check_guard(const char *what) const;
+  void bind_column(ColumnBase &c) const;
+
   bool mix_common(const AttrGroup *src, const MixBatch &b, const PolicyFn *policy_of, const void *op, const char **err);
 
   util::Vector<Slot, 8> cols_;
@@ -193,6 +228,9 @@ private:
   uint32_t size_ = 0;
   int page_shift_;
   uint64_t schema_version_;
+#if LITESTL_WRITE_GUARD
+  GuardLink guard_; /* unbound in copies and moved-to groups (write_guard.h) */
+#endif
 };
 
 } // namespace litestl::attr

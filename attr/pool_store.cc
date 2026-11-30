@@ -452,6 +452,7 @@ uint64_t PoolStore::live_count() const
 
 bool PoolStore::collect(const Roots &roots, const char **err)
 {
+  check_guard("PoolStore::collect");
   Marks marks;
   Marker m(pools_, marks, roots.accept, nullptr);
   m.visit_groups(roots.groups);
@@ -532,6 +533,7 @@ bool PoolStore::audit(const Roots &roots, bool require_reachable, util::Vector<u
 
 bool PoolStore::canonicalize(const MutRoots &roots, bool *changed, const char **err)
 {
+  check_guard("PoolStore::canonicalize");
   /* validate everything first: no changes on failure */
   {
     Marks marks;
@@ -640,6 +642,7 @@ bool PoolStore::canonical(const Roots &roots) const
 
 PoolRef PoolStore::import(const PoolStore &src, PoolRef r, ImportMemo &memo, const char **err)
 {
+  check_guard("PoolStore::import");
   auto fail = [&](const char *m) {
     if (err) {
       *err = m;
@@ -716,6 +719,7 @@ PoolRef PoolStore::import(const PoolStore &src, PoolRef r, ImportMemo &memo, con
 bool PoolStore::import_rows(
     ColumnBase &dst, util::span<const uint32_t> rows, const PoolStore &src, ImportMemo &memo, const char **err)
 {
+  check_guard("PoolStore::import_rows");
   if (!dst.holds_refs()) {
     return true;
   }
@@ -849,6 +853,7 @@ bool PoolStore::write(io::ByteWriter &w, const Roots &roots) const
 
 bool PoolStore::read(io::ByteReader &r, const PoolReadLimits &lim, const char **err)
 {
+  check_guard("PoolStore::read");
   auto fail = [&](const char *m) {
     if (err) {
       *err = m;

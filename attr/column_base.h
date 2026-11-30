@@ -108,6 +108,10 @@ public:
   /** Never-before-seen value after any mutation (process-wide counter). */
   virtual uint64_t version() const = 0;
 
+  /** Binds the column's storage to an owner's write guard (write_guard.h);
+   * null unbinds. Columns without stores of their own ignore it. */
+  virtual void bind_guard(const WriteGuard *) {}
+
   ColumnFlags flags() const
   {
     return flags_;

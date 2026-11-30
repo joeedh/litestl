@@ -58,10 +58,39 @@ AttrGroup::AttrGroup(AttrGroup &&b) noexcept
   b.schema_version_ = next_version();
 }
 
+void AttrGroup::check_guard([[maybe_unused]] const char *what) const
+{
+#if LITESTL_WRITE_GUARD
+  guard_.check(what);
+#endif
+}
+
+void AttrGroup::bind_column([[maybe_unused]] ColumnBase &c) const
+{
+#if LITESTL_WRITE_GUARD
+  c.bind_guard(guard_.get());
+#endif
+}
+
+void AttrGroup::bind_guard([[maybe_unused]] const WriteGuard *g)
+{
+#if LITESTL_WRITE_GUARD
+  guard_.bind(g);
+  for (int i = 0; i < cols_.size(); i++) {
+    cols_[i].col->bind_guard(g);
+  }
+#endif
+}
+
 AttrGroup &AttrGroup::operator=(AttrGroup &&b) noexcept
 {
   if (this != &b) {
+    /* the destination keeps its binding (write_guard.h) */
+    check_guard("a group assignment");
     cols_ = std::move(b.cols_);
+    for (int i = 0; i < cols_.size(); i++) {
+      bind_column(*cols_[i].col);
+    }
     builtins_ = b.builtins_;
     size_ = b.size_;
     page_shift_ = b.page_shift_;
@@ -118,9 +147,11 @@ ColumnBase *AttrGroup::ensure_impl(
   if (builtin && builtins_ != uint32_t(cols_.size())) {
     return nullptr;
   }
+  check_guard("a column add");
   util::UniquePtr<ColumnBase> col = type.create(static_cast<const uint8_t *>(def), page_shift_);
   col->set_flags(flags);
   col->resize(size_);
+  bind_column(*col);
   ColumnBase *raw = col.get();
   std::string tmp(name);
   cols_.append(Slot{util::string(tmp.c_str()), std::move(col)});
@@ -137,6 +168,7 @@ bool AttrGroup::remove(std::string_view name)
   if (i < 0 || uint32_t(i) < builtins_) {
     return false;
   }
+  check_guard("a column removal");
   cols_.remove_at(i);
   schema_version_ = next_version();
   return true;
@@ -211,8 +243,10 @@ bool AttrGroup::mix_common(
       }
       const std::string_view nm(src->cols_[i].name.c_str());
       if (!find_any(nm)) {
+        check_guard("a column add");
         std::string tmp(nm);
         cols_.append(Slot{util::string(tmp.c_str()), sc.new_like(size_)});
+        bind_column(*cols_.last().col);
         schema_version_ = next_version();
       }
     }
@@ -427,6 +461,7 @@ bool AttrGroup::migrate_from(const AttrGroup &src, const ColumnFilter &keep, con
       return fail("migrate: column differs from its counterpart");
     }
   }
+  check_guard("a schema migration");
   resize(src.size());
   for (uint32_t i = 0; i < src.column_count(); i++) {
     const ColumnBase &c = src.column(i);
@@ -436,10 +471,12 @@ bool AttrGroup::migrate_from(const AttrGroup &src, const ColumnFilter &keep, con
     const int j = index_of(src.name(i));
     if (j >= 0) {
       cols_[j].col = c.share();
+      bind_column(*cols_[j].col);
     }
     else {
       std::string tmp(src.name(i));
       cols_.append(Slot{util::string(tmp.c_str()), c.share()});
+      bind_column(*cols_.last().col);
     }
   }
   schema_version_ = next_version();

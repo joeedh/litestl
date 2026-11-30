@@ -92,6 +92,7 @@ public:
    * layout; append new kinds at the end). Aborts on a duplicate key. */
   template <typename P> uint32_t add_pool(std::string_view key)
   {
+    check_guard("PoolStore::add_pool");
     if (key.empty() || find_pool(key)) {
       fprintf(stderr, "litestl::attr: PoolStore::add_pool: empty or duplicate key\n");
       abort();
@@ -120,6 +121,7 @@ public:
   /** Interns v into pool id; inner refs must be live in this store (abort). */
   template <typename P> PoolRef intern(uint32_t id, typename P::value_type v)
   {
+    check_guard("PoolStore::intern");
     P &p = const_cast<P &>(static_cast<const P &>(checked<P>(id)));
     PoolTraits<typename P::value_type>::for_each_ref(v, [&](PoolRef r) {
       if (!well_formed(r) || (!r.none() && !live(r))) {
@@ -171,6 +173,24 @@ public:
   }
   uint64_t taken_since_collect() const;
   uint64_t live_count() const;
+
+  /** Binds the store to an owner's write guard (write_guard.h); null unbinds.
+   * Copies and moved-to stores start unbound; assigning to a bound store is a
+   * checked mutation. A no-op without LITESTL_WRITE_GUARD. */
+  void bind_guard([[maybe_unused]] const WriteGuard *g)
+  {
+#if LITESTL_WRITE_GUARD
+    guard_.bind(g);
+#endif
+  }
+  const WriteGuard *guard() const
+  {
+#if LITESTL_WRITE_GUARD
+    return guard_.get();
+#else
+    return nullptr;
+#endif
+  }
 
   /* ---- liveness ---- */
   /** Frees every entry unreachable from roots. Fails without changes if a root
@@ -224,6 +244,13 @@ public:
   bool read(io::ByteReader &r, const PoolReadLimits &lim = {}, const char **err = nullptr);
 
 private:
+  void check_guard([[maybe_unused]] const char *what) const
+  {
+#if LITESTL_WRITE_GUARD
+    guard_.check(what);
+#endif
+  }
+
   template <typename P> const PoolBase &checked(uint32_t id) const
   {
     if (id == 0 || id > pools_.size() || pools_[int(id) - 1]->class_tag() != P::static_tag()) {
@@ -240,6 +267,9 @@ private:
   uint64_t canon_version_ = 0;
   util::Vector<uint64_t> canon_groups_;
   util::Vector<uint32_t> canon_k_;
+#if LITESTL_WRITE_GUARD
+  GuardLink guard_; /* unbound in copies and moved-to stores (write_guard.h) */
+#endif
 };
 
 } // namespace litestl::attr

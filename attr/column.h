@@ -370,6 +370,11 @@ public:
     return store.version();
   }
 
+  void bind_guard(const WriteGuard *g) override
+  {
+    store.bind_guard(g);
+  }
+
   /* ---- pool refs (Column<PoolRef>; other value types hold none) ---- */
   static constexpr bool kHoldsRefs = std::is_same_v<T, PoolRef>;
 

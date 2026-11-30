@@ -66,6 +66,32 @@ canonical encoding of a value is its little-endian object representation.
 - **Snapshots** may be read, copied and destroyed on any thread. A single column or
   group object must not be used from two threads at once, and that includes `share()`.
 
+## Write guards (`attr/write_guard.h`)
+
+An owner can stop writes to the stores it holds that don't come from its own writer
+(UberTopo locks a complex held by an undo system, so only its editor writes it).
+
+- **Binding.** `AttrGroup::bind_guard(&g)` binds a group, its columns and columns added
+  later; `PoolStore::bind_guard(&g)` binds a pool store. `g.lock()` locks the guard.
+- **Opening.** The sanctioned writer opens a `WriteScope(&g)` around each bounded write.
+  Scopes nest; a null guard is a no-op. The open depth is a plain member, not
+  thread-local.
+- **What is checked.** Every column mutation (`PagedStore::touch`), column adds and
+  removals, schema migration, group and store assignment, and every `PoolStore` mutation
+  (`add_pool`, `intern`, `collect`, `canonicalize`, `import`, `import_rows`, `read`). A
+  write while the guard is locked and no scope is open prints the guard's label and the
+  kind of write, then aborts.
+- **The destination owns the binding.** Copy and move construction (`share()` included)
+  give an unbound object, so a copy of a held store is free to change. Assigning to a
+  bound group or store keeps its binding, binds the columns it brings, and is itself a
+  checked write.
+- **Build switch.** The CMake option `LITESTL_WRITE_GUARD` (on by default in Debug) sets
+  `LITESTL_WRITE_GUARD` as a PUBLIC definition on the `attr` target, so every translation
+  unit agrees on the store layout. Without it the checks and the store's guard link are
+  compiled out, and `guard()` returns null.
+- **Limits.** A span or reference taken while a scope was open and written after it
+  closed isn't caught: that write never reaches the store.
+
 ## Versions
 
 - **Columns.** `version()` returns a process-wide stamp that changes, to a

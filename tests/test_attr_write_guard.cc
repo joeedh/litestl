@@ -175,6 +175,17 @@ static void test_binding_is_the_destinations()
   AttrGroup moved(std::move(copy));
   test_assert(moved.guard() == nullptr);
   moved.builtin<F>(0).set(2, 5.0f);
+  /* so is one moved out of a bound group, columns included (PR #22 review) */
+  {
+    Owner src;
+    AttrGroup taken(std::move(src.g));
+    test_assert(taken.guard() == nullptr);
+    for (uint32_t i = 0; i < taken.column_count(); i++) {
+      const auto *c = dynamic_cast<const F *>(&taken.column(i));
+      test_assert(c && c->store.guard() == nullptr);
+    }
+    taken.builtin<F>(0).set(2, 5.0f); /* aborted before the fix */
+  }
   /* a store snapshot is unbound */
   PagedStore<float> snap = o.pos().store.share();
   test_assert(snap.guard() == nullptr);

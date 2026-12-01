@@ -53,6 +53,11 @@ AttrGroup::AttrGroup(AttrGroup &&b) noexcept
       page_shift_(b.page_shift_),
       schema_version_(b.schema_version_)
 {
+  /* a new group starts unbound (write_guard.h), and so do the columns it
+   * takes, which are still bound to the source's guard */
+  for (int i = 0; i < cols_.size(); i++) {
+    bind_column(*cols_[i].col);
+  }
   b.builtins_ = 0;
   b.size_ = 0;
   b.schema_version_ = next_version();

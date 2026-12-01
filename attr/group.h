@@ -107,7 +107,11 @@ public:
   /** Sets the schema stamp back to one this group's schema had before: an
    * undo system redoing a column add restores the exact stamp it recorded,
    * so stamps recorded after the add still match. A checked mutation under a
-   * write guard. */
+   * write guard.
+   *
+   * @p v is not validated. The caller must pass a stamp this group held
+   * before, for a schema equal to the current one; any other value makes
+   * schema_version() report a match that isn't one. */
   void restore_schema_version(uint64_t v)
   {
     check_guard("a schema stamp restore");

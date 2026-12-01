@@ -43,7 +43,10 @@ foreach(pred_target predicates predicates_stats)
   add_library(${pred_target} STATIC ${PRED_SRC})
   target_link_libraries(${pred_target} PUBLIC math util)
   target_include_directories(${pred_target} PUBLIC .. ../..)
-  if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # clang-cl's /fp:precise allows contraction (see attr/CMakeLists.txt)
+    target_compile_options(${pred_target} PRIVATE /clang:-ffp-contract=off)
+  elseif (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(${pred_target} PRIVATE /fp:precise)
   else()
     target_compile_options(${pred_target} PRIVATE
@@ -57,7 +60,9 @@ target_compile_definitions(predicates_stats PRIVATE LITESTL_PRED_STATS)
 # results do not depend on the consumer's flags or on the platform libm.
 add_library(detmath STATIC detmath.cc detmath.h)
 target_include_directories(detmath PUBLIC .. ../..)
-if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(detmath PRIVATE /clang:-ffp-contract=off) # see attr/CMakeLists.txt
+elseif (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   target_compile_options(detmath PRIVATE /fp:precise)
 else()
   target_compile_options(detmath PRIVATE

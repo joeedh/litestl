@@ -85,7 +85,8 @@ An owner can stop writes to the stores it holds that don't come from its own wri
   give an unbound object, so a copy of a held store is free to change. Assigning to a
   bound group or store keeps its binding, binds the columns it brings, and is itself a
   checked write.
-- **Build switch.** The CMake option `LITESTL_WRITE_GUARD` (on by default in Debug) sets
+- **Build switch.** The CMake setting `LITESTL_WRITE_GUARD` (`AUTO`, the default, is on
+  in Debug configurations, multi-config generators included; or `ON`, `OFF`) sets
   `LITESTL_WRITE_GUARD` as a PUBLIC definition on the `attr` target, so every translation
   unit agrees on the store layout. Without it the checks and the store's guard link are
   compiled out, and `guard()` returns null.

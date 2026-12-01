@@ -35,7 +35,9 @@ target_include_directories(${target} PUBLIC binding_generators)
 target_include_directories(${target} PUBLIC binding)
 target_compile_definitions(${target} PRIVATE LITESTL_TEST_SCALE_DEFAULT=${LITESTL_TEST_SCALE})
 # Test inputs must not depend on FMA contraction (gcc defaults to -ffp-contract=fast).
-if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(${target} PRIVATE /clang:-ffp-contract=off) # see attr/CMakeLists.txt
+elseif (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   target_compile_options(${target} PRIVATE /fp:precise)
 else()
   target_compile_options(${target} PRIVATE -ffp-contract=off)

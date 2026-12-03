@@ -1,6 +1,7 @@
 #include "atomicLinkedList.h"
 // #include "compiler_util.h"
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -159,17 +160,33 @@ size_t getPermanentMemorySize()
   return permanentMemorySize.load();
 }
 
+void *tryAlloc(const char *tag, size_t size);
+
 void *alloc(const char *tag, size_t size)
 {
+  void *mem = tryAlloc(tag, size);
+  if (mem == nullptr) {
+    /* Containers don't check for null, and under WASM address 0 is writable memory, so
+     * carrying on would corrupt the heap rather than crash. */
+    fprintf(stderr, "allocation error of size %zu (%s)\n", size, tag ? tag : "");
+    abort();
+  }
+  return mem;
+}
+
+void *tryAlloc(const char *tag, size_t size)
+{
 #ifdef WITH_MEM_TAIL
-  size_t newsize = size + sizeof(MemHead) + sizeof(MemTail);
+  constexpr size_t overhead = sizeof(MemHead) + sizeof(MemTail);
 #else
-  size_t newsize = size + sizeof(MemHead);
+  constexpr size_t overhead = sizeof(MemHead);
 #endif
-  MemHead *mem = reinterpret_cast<MemHead *>(malloc(newsize));
+  if (size > SIZE_MAX - overhead) {
+    return nullptr;
+  }
+  MemHead *mem = reinterpret_cast<MemHead *>(malloc(size + overhead));
 
   if (mem == nullptr) {
-    fprintf(stderr, "allocation error of size %d\n", int(size));
     return nullptr;
   }
 

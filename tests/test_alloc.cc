@@ -2,6 +2,7 @@
 
 #include "test_harness.h"
 
+#include <cstdint>
 #include <string>
 #include <thread>
 
@@ -81,9 +82,27 @@ static void test_permanent_guard_is_per_thread()
   test_assert(alloc::getPermanentMemorySize() == permBefore);
 }
 
+/* tryAlloc reports failure instead of aborting, including a size whose header would
+ * overflow size_t. */
+static void test_try_alloc()
+{
+  const size_t before = alloc::getMemorySize();
+  test_assert(alloc::tryAlloc("too big", SIZE_MAX) == nullptr);
+  test_assert(alloc::tryAlloc("too big", SIZE_MAX - 8) == nullptr);
+  test_assert(alloc::getMemorySize() == before);
+
+  void *mem = alloc::tryAlloc("small", 64);
+  test_assert(mem != nullptr);
+  test_assert(alloc::check_mem(mem));
+  test_assert(alloc::getMemorySize() >= before + 64); /* plus the block header */
+  alloc::release(mem);
+  test_assert(alloc::getMemorySize() == before);
+}
+
 int main()
 {
   test_new_array();
   test_permanent_guard_is_per_thread();
+  test_try_alloc();
   return test_end();
 }

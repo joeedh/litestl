@@ -16,7 +16,7 @@ import {ClipDepth} from 'fixture-ts/litestl/math/ClipDepth'
 import type {Shape} from 'fixture-ts/fixture/Shape'
 import type {ProbeImpl} from 'fixture-ts/fixture/Probe'
 import {Vec2} from 'fixture-ts/fixture/Vec2'
-import {loadBackend} from './backends'
+import {loadBackend, loadWasmBackend} from './backends'
 
 setBindingBackend(await loadBackend())
 const backend = getBindingBackend()
@@ -481,6 +481,20 @@ describe(`binding conformance (${backend.kind})`, () => {
     assert.equal(called, false, 'no JS ran')
     assert.match(failure(), /already pending/)
     fx.probeRelease(h)
+  })
+
+  /* Two instances of one .wasm put their descriptors at the same addresses; each must
+   * still use its own memory. */
+  test('a second instance of the module keeps to its own memory (wasm)', {skip: backend.kind !== 'wasm'}, async () => {
+    const other = await loadWasmBackend(process.env.LSTL_FIXTURE!)
+    const before = backend.getMemSize()
+    const otherBefore = other.getMemSize()
+    const v = other.constructWith('fixture::Vec2', 'xy', 3, 4) as Vec2
+    assert.equal(v.x, 3)
+    assert.ok(other.getMemSize() > otherBefore, 'allocated in the second instance')
+    assert.equal(backend.getMemSize(), before, 'nothing allocated in the first')
+    v[Symbol.dispose]()
+    assert.equal(other.getMemSize(), otherBefore)
   })
 
   /* Last: it poisons the module. A trap would kill a native process, so wasm only. */

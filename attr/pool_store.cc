@@ -401,6 +401,7 @@ PoolStore::PoolStore() : version_(next_version()) {}
 
 PoolStore::PoolStore(const PoolStore &b)
     : version_(b.version_),
+      ref_version_(b.ref_version_),
       quarantine_(b.quarantine_),
       canon_version_(b.canon_version_),
       canon_groups_(b.canon_groups_),
@@ -485,6 +486,7 @@ bool PoolStore::collect(const Roots &roots, const char **err)
   }
   if (freed) {
     version_ = next_version();
+    ref_version_.v = next_version();
   }
   return true;
 }
@@ -596,6 +598,7 @@ bool PoolStore::canonicalize(const MutRoots &roots, bool *changed, const char **
   }
 
   if (any_change) {
+    ref_version_.v = next_version();
     const TableRemap remap(old_to_new);
     for (AttrGroup *g : roots.groups) {
       for (uint32_t ci = 0; ci < g->column_count(); ci++) {
@@ -937,6 +940,7 @@ bool PoolStore::read(io::ByteReader &r, const PoolReadLimits &lim, const char **
   }
   pools_ = std::move(staging);
   version_ = next_version();
+  ref_version_.v = next_version();
   canon_version_ = 0;
   canon_groups_.clear();
   canon_k_.clear();

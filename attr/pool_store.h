@@ -171,6 +171,16 @@ public:
   {
     return version_;
   }
+  /** Changes, to a never-before-seen value, whenever a PoolRef taken earlier
+   * may name a different entry or none: a collect that freed an entry, a
+   * canonicalize that moved or dropped one, a read, and every construction or
+   * assignment of the store. An intern, hit or miss, never changes it: entries
+   * are immutable and a live slot is never reused. So a cache keyed on refs
+   * stays valid while this is unchanged, across any number of interns. */
+  uint64_t ref_version() const
+  {
+    return ref_version_.v;
+  }
   uint64_t taken_since_collect() const;
   uint64_t live_count() const;
 
@@ -260,8 +270,29 @@ private:
     return *pools_[int(id) - 1];
   }
 
+  /** A version that every construction and assignment renews, so a copied,
+   * moved or assigned store never shares a value with another store's past.
+   * Keeps the store's copy and move members defaulted. */
+  struct FreshVersion {
+    uint64_t v = next_version();
+    FreshVersion() = default;
+    FreshVersion(const FreshVersion &) : v(next_version()) {}
+    FreshVersion(FreshVersion &&) noexcept : v(next_version()) {}
+    FreshVersion &operator=(const FreshVersion &)
+    {
+      v = next_version();
+      return *this;
+    }
+    FreshVersion &operator=(FreshVersion &&) noexcept
+    {
+      v = next_version();
+      return *this;
+    }
+  };
+
   util::Vector<util::UniquePtr<PoolBase>> pools_;
   uint64_t version_;
+  FreshVersion ref_version_;
   bool quarantine_ = false;
   /* canonical state (B1) */
   uint64_t canon_version_ = 0;

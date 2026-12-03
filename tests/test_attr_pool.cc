@@ -623,6 +623,64 @@ static void test_weak_roots_and_version()
   test_assert(o.store.version() != v1);
 }
 
+/* ref_version moves only when an earlier ref may name another entry: never on
+ * an intern, hit or miss; on a collect that frees, a renumbering canonicalize,
+ * a read, and a copy, move or assignment. */
+static void test_ref_version()
+{
+  Owner o;
+  o.a.resize(2);
+  const PoolRef s = o.line({1});
+  o.curve().set(0, s);
+  const uint64_t r0 = o.store.ref_version();
+  o.line({1});  /* hit */
+  o.line({55}); /* miss: version() moves, ref_version() doesn't */
+  test_assert(o.store.ref_version() == r0);
+  const PoolRef t = o.line({56});
+  o.curve().set(1, t);
+  test_assert(o.store.collect(o.roots()));
+  test_assert(o.store.ref_version() != r0); /* {55} was freed */
+  const uint64_t r1 = o.store.ref_version();
+  test_assert(o.store.collect(o.roots()));
+  test_assert(o.store.ref_version() == r1); /* nothing freed */
+
+  /* canonicalize: a no-op keeps it, a renumbering moves it */
+  test_assert(o.store.canonicalize(o.mroots()));
+  const uint64_t r2 = o.store.ref_version();
+  bool changed = true;
+  test_assert(o.store.canonicalize(o.mroots(), &changed));
+  test_assert(!changed && o.store.ref_version() == r2);
+  /* s and t were taken before a canonicalize; read the rows' refs again */
+  const PoolRef c0 = o.curve().get(0), c1 = o.curve().get(1);
+  o.curve().set(0, c1);
+  o.curve().set(1, c0); /* first-reference order is now swapped */
+  test_assert(o.store.canonicalize(o.mroots(), &changed));
+  test_assert(changed && o.store.ref_version() != r2);
+
+  /* copies, moves, assignments and reads each start a new lineage */
+  const uint64_t r3 = o.store.ref_version();
+  PoolStore copy(o.store);
+  test_assert(copy.ref_version() != r3 && o.store.ref_version() == r3);
+  const uint64_t rc = copy.ref_version();
+  PoolStore moved(std::move(copy));
+  test_assert(moved.ref_version() != rc && moved.ref_version() != r3);
+  PoolStore assigned;
+  const uint64_t ra = assigned.ref_version();
+  assigned = moved;
+  test_assert(assigned.ref_version() != ra && assigned.ref_version() != moved.ref_version());
+  const uint64_t rm = assigned.ref_version(), rmv = moved.ref_version();
+  assigned = std::move(moved);
+  test_assert(assigned.ref_version() != rm && assigned.ref_version() != rmv);
+
+  /* the store's own read, not Owner::read, whose move-assign renews it anyway */
+  const std::vector<uint8_t> bytes = owner_bytes(o);
+  Owner back;
+  const uint64_t rb = back.store.ref_version();
+  io::ByteReader r(bytes.data(), bytes.size());
+  test_assert(back.store.read(r));
+  test_assert(back.store.ref_version() != rb);
+}
+
 /* Weak pairs (ephemerons): a cache entry that names its source lives exactly
  * while the source is reachable otherwise. */
 class EphemeronMap final : public RefRoot {
@@ -706,6 +764,7 @@ int main()
   test_import_rows_and_mix_from();
   test_custom_ref_column_and_journal();
   test_weak_roots_and_version();
+  test_ref_version();
   test_weak_pairs();
   test_assert(alloc::getMemorySize() == baseline);
   return test_end();

@@ -19,16 +19,21 @@ export async function loadBackend(): Promise<IBindingBackend> {
     return createRequire(import.meta.url)(file) as IBindingBackend
   }
   if (kind === 'wasm') {
-    const mod = await instantiateWasi(readFileSync(file))
-    const wasm = createWasmHelpers(mod, undefined) as any
-    const mgrPtr = wasm.LSTL_Fixture_GetManager()
-    const error = wasm.LSTL_Manager_CheckFunctions(mgrPtr)
-    if (error) {
-      throw new Error(wasm.jsString(error))
-    }
-    const manager = new BindingManager(wasm, mgrPtr)
-    manager.load()
-    return new WasmBindingBackend(manager)
+    return loadWasmBackend(file)
   }
   throw new Error(`LSTL_BACKEND must be wasm or napi, not ${kind}`)
+}
+
+/** A new instance of the fixture's WASM module, with its own memory. */
+export async function loadWasmBackend(file: string): Promise<IBindingBackend> {
+  const mod = await instantiateWasi(readFileSync(file))
+  const wasm = createWasmHelpers(mod, undefined) as any
+  const mgrPtr = wasm.LSTL_Fixture_GetManager()
+  const error = wasm.LSTL_Manager_CheckFunctions(mgrPtr)
+  if (error) {
+    throw new Error(wasm.jsString(error))
+  }
+  const manager = new BindingManager(wasm, mgrPtr)
+  manager.load()
+  return new WasmBindingBackend(manager)
 }

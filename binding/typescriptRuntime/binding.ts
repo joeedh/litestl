@@ -84,7 +84,7 @@ export class BindingBase<
 
   constructor(wasm: WASM, ptr: number) {
     super(wasm, ptr)
-    bindingCache.set(ptr, this)
+    bindingCache(wasm).set(ptr, this)
 
     const bi = wasm.bindingInfo
 
@@ -750,11 +750,22 @@ export class StrLitType<WASM extends INeededWasm = INeededWasm> extends LiteralT
 
 // note: to avoid infinite recursion,
 // binding types must add themselves to
-// bindingCache in their constructors
-const bindingCache = new Map<pointer, BindingBase>()
+// bindingCache in their constructors.
+// One cache per module: two instances of the same .wasm place their descriptors
+// at the same addresses, so a shared cache would hand one module the other's.
+const bindingCaches = new WeakMap<object, Map<pointer, BindingBase>>()
+
+function bindingCache(wasm: INeededWasm): Map<pointer, BindingBase> {
+  let cache = bindingCaches.get(wasm)
+  if (!cache) {
+    cache = new Map()
+    bindingCaches.set(wasm, cache)
+  }
+  return cache
+}
 
 export function getBinding<WASM extends INeededWasm = INeededWasm>(wasm: WASM, ptr: pointer): BindingBase<WASM> {
-  const result = bindingCache.get(ptr)
+  const result = bindingCache(wasm).get(ptr)
 
   if (result) {
     return result as BindingBase<WASM>

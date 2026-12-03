@@ -17,6 +17,10 @@ struct BindingManager {
 
   BindingManager()
   {
+    // void* is registered first because pointer types also register under the bare
+    // name "pointer", and the first binding added under a key keeps it.
+    add(Bind<void *>());
+
     // add a bunch of numeric types
     add(Bind<bool>());
     add(Bind<float>());
@@ -48,7 +52,6 @@ struct BindingManager {
     add(Bind<util::Vector<uint64_t>>());
     add(Bind<util::Vector<int64_t>>());
     add(Bind<util::Vector<void *>>());
-    add(Bind<void *>());
   }
 
   /** Registers a type. Types are deduplicated by full name, so adding one twice

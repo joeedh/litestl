@@ -23,8 +23,12 @@
 namespace litestl::alloc {
 
 #ifndef NO_DEBUG_ALLOC
-/** Allocates a block of memory with a named tag. Tag is usually a string literal. */
+/** Allocates a block of memory with a named tag. Tag is usually a string literal.
+ * Aborts when the memory can't be had: containers never check for null. */
 void *alloc(const char *tag, size_t size);
+/** Like alloc, but returns null on failure, for callers that can recover (a buffer sized
+ * from untrusted input, say). Release the result with alloc::release as usual. */
+void *tryAlloc(const char *tag, size_t size);
 /** Release a block of memory allocated with alloc::alloc. */
 void release(void *mem);
 /** Returns true if the pointer refers to a live allocation made via alloc::alloc. Logs to
@@ -75,9 +79,18 @@ static size_t getPermanentMemorySize()
 {
   return size_t(-1);
 }
-static void *alloc(const char *tag, size_t size)
+static void *tryAlloc(const char *tag, size_t size)
 {
   return malloc(size);
+}
+static void *alloc(const char *tag, size_t size)
+{
+  void *mem = malloc(size);
+  if (mem == nullptr) {
+    fprintf(stderr, "allocation error of size %zu\n", size);
+    abort();
+  }
+  return mem;
 }
 static void release(void *mem)
 {

@@ -81,6 +81,8 @@ project), and also builds standalone:
   Delete` — these feed the leak tracker. Use
   `alloc::PermanentGuard` around one-off bootstrap allocations (e.g.
   `defineBindings()` bodies) to mark them as expected permanent.
+  - `alloc::alloc` aborts when memory runs out; nothing checks it for null.
+    `alloc::tryAlloc` returns null instead, for buffers sized from untrusted input.
 
 ## Math
 

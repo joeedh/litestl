@@ -286,6 +286,9 @@ export function createWasmHelpers<T extends IWasmBase>(wasmBase: T, wasmMod: unk
 
   const wasm = createWasmViews(wasmBase)
   let ptr = wasm.LSTL_GetBindingInfo()
+  // The call allocates, and growing memory detaches the views made above. The export
+  // wrappers that refresh views after a call are installed further down, too late here.
+  updateWasmViews(wasm, wasm.wasmMemory.buffer)
 
   let data = wasm.HEAP32
   let i = ptr >> 2

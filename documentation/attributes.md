@@ -16,7 +16,7 @@ on.
 | `attr/registry.h` | `ColumnTypeRegistry`: type key → column class |
 | `attr/type_key.h` | Stable value type keys (`f32`, `f64x3`, `h128`, `f32[8]`, …) |
 | `attr/group.h` | `AttrGroup`: named, equally sized columns with builtin slots |
-| `attr/schema.h` | `AttrDef`, `Schema`, `TypedGroup`: compile-time named attributes |
+| `attr/schema.h` | `AttrDef`, `Schema`, `TypedGroup`: compile-time named attributes; `AttrFamily`: run-time named instances |
 
 The CMake target is `attr`, which depends on `util` and `math`. It is not part of the
 WASM library list.
@@ -195,6 +195,45 @@ constexpr uint32_t s = attr::TypedGroup<VertexSchema>::slot<".v.e">();
 **Optional (non-builtin) attributes** reuse definitions through
 `attr::ensure<Def>(group)` and `attr::find<Def>(group)`, so a name is never spelled apart
 from its type, default and flags.
+
+### Attribute families
+
+A family is the run-time-instanced form of a definition. The family name and a fixed set
+of roles are compile-time; only the instance name (a UV layout `main`, an imported
+`UVMap.001`) is known at run time.
+
+```cpp
+using UvFamily = attr::AttrFamily<"uv",
+    attr::Role<"coord", attr::Column<math::float2>, Coedge>,   // the first role is primary
+    attr::Role<"seam",  attr::BoolColumn,           Edge>>;
+auto *uv = UvFamily::ensure<"coord">(group, "main");   // column "uv.main.coord"
+UvFamily::find<"seam">(group, "UVMap.001");            // column "uv.UVMap%2E001.seam"
+```
+
+- **Roles** take a name, a column type, an optional tag and flags; shadow `default_value()`
+  in a derived struct as with `AttrDef`. litestl does not interpret the tag. A host can use
+  it to name the domain a role lives on, and check it through `Family::role<"seam">::tag`.
+- **Column names** are `<family>.<encoded instance>.<role>`. Family and role names use only
+  letters, digits and `_`, so they never start with the `.` reserved for builtins.
+- **Errors caught at compile time:** an unknown role, duplicate roles, and a family or role
+  name outside that alphabet. The role fixes the column type: `ensure` and `find` behave
+  like `attr::ensure` and `attr::find` when the name is taken by another type, default or
+  flags.
+- **Instance names** are escaped, not restricted. `encode` and `decode` are the only
+  escaping functions.
+  - Letters, digits and `_` are stored as is.
+  - Every other byte becomes `%XX` in uppercase hex, so `UVMap.001` is stored as
+    `UVMap%2E001`.
+  - `decode` accepts only what `encode` produces: no `.` or other raw byte, no lowercase or
+    truncated escapes, and no escaped letter, digit or `_`. Each name has one stored form.
+  - The empty name is not allowed: `ensure` and `find` return null for it.
+- **Whole instances:**
+  - `instances(group)` gives the decoded names that have a primary-role column of the
+    right type, in byte order.
+  - `instance_columns(group, name)` lists every column under the instance's `prefix()`,
+    whatever its role.
+  - `remove_instance(group, name)` removes those columns, keeping builtins.
+  - There is no rename, because `AttrGroup` has no column rename.
 
 ## Canonical hash and serialisation
 

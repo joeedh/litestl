@@ -29,7 +29,8 @@ litestl/
     generators/      backends (currently TypeScript)
     typescriptRuntime/   TS-side counterpart of the C++ descriptors
     napi/            N-API runtime (target `binding_napi`)
-  io/            serialization (binfile, serial), bytes.h (header-only byte stream)
+  io/            serialization (binfile, serial), bytes.h (header-only byte stream),
+                 png.h (header-only 8-bit PNG writer, stored deflate, no zlib)
   attr/          paged copy-on-write attribute columns and groups (target `attr`)
   tests/         GTest-flavored native tests, driven by DTL
     bindings/        binding fixture + WASM/N-API conformance suite (js/)

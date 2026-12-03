@@ -132,6 +132,11 @@ if (NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   compile_fail(family_duplicate_role "duplicate role names")
   compile_fail(family_dotted_name "family names are non-empty and use only letters")
 endif()
+if (NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  add_test(NAME compile_ok_sort_control
+    COMMAND ${CMAKE_CXX_COMPILER} ${CF_FLAGS} ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/sort_control.cc)
+  compile_fail(sort_bool_comparator "constraints not satisfied|not satisfied|VectorSortComparator|no matching")
+endif()
 # Header check: every litestl header compiles on its own with only the parent of
 # litestl on the include path, the way a host includes "litestl/util/vector.h".
 # litestl includes its own files by relative path, so it needs nothing more.

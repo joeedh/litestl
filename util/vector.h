@@ -26,10 +26,14 @@ namespace litestl::util {
  * Concept for sort comparators. Must return negative for a < b, zero for a == b,
  * positive for a > b.
  * Note: this can often be done with subtraction, e.g. `a - b`.
+ *
+ * A `bool` result is rejected: it converts to an int, but `a < b` style comparators
+ * are never negative, so the vector would be left in an unspecified order.
  */
 template <typename BASE, typename ITEM>
 concept VectorSortComparator = requires(BASE base, const ITEM &a, const ITEM &b) {
   { base(a, b) } -> std::convertible_to<std::int32_t>;
+  requires !std::same_as<std::remove_cvref_t<decltype(base(a, b))>, bool>;
 };
 
 namespace detail {

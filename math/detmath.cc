@@ -7,7 +7,8 @@
  *
  * Kernels are Taylor series, truncated where the remainder is below 2^-60
  * relative on the reduced interval, so no third-party minimax coefficients
- * are involved. */
+ * are involved. atan reduces through a table of atan(k/16) instead of a
+ * minimax polynomial for the same reason. */
 
 #include "detmath.h"
 
@@ -368,6 +369,153 @@ double asinh(double x)
     r = log1p(a + t / (1.0 + std::sqrt(1.0 + t)));
   }
   return std::copysign(r, x);
+}
+
+namespace {
+
+/* atan(k/16) = kAtanTabHi[k] + kAtanTabLo[k] (+ < 2^-107): hi and lo are the
+ * correctly rounded value and the correctly rounded remainder, generated with
+ * 120-digit decimal arithmetic (checked against Machin's formula for pi) by
+ * math/detmath_atan_table.py. */
+constexpr double kAtanTabHi[17] = {
+    0x0.0p+0,
+    0x1.ff55bb72cfdeap-5,
+    0x1.fd5ba9aac2f6ep-4,
+    0x1.7b97b4bce5b02p-3,
+    0x1.f5b75f92c80ddp-3,
+    0x1.362773707ebccp-2,
+    0x1.6f61941e4def1p-2,
+    0x1.a64eec3cc23fdp-2,
+    0x1.dac670561bb4fp-2,
+    0x1.0657e94db30d0p-1,
+    0x1.1e00babdefeb4p-1,
+    0x1.345f01cce37bbp-1,
+    0x1.4978fa3269ee1p-1,
+    0x1.5d58987169b18p-1,
+    0x1.700a7c5784634p-1,
+    0x1.819d0b7158a4dp-1,
+    0x1.921fb54442d18p-1,
+};
+constexpr double kAtanTabLo[17] = {
+    0x0.0p+0,
+    -0x1.c934d86d23f1dp-60,
+    -0x1.cd37686760c17p-59,
+    0x1.347b0b4f881cap-58,
+    0x1.8ab6e3cf7afbdp-57,
+    -0x1.963a544b672d8p-57,
+    -0x1.c63aae6f6e918p-56,
+    -0x1.24dec1b50b7ffp-56,
+    0x1.a2b7f222f65e2p-56,
+    -0x1.d5b495f6349e6p-56,
+    -0x1.928df287a668fp-58,
+    0x1.1021137c71102p-55,
+    0x1.2419a87f2a458p-56,
+    0x1.0028e4bc5e7cap-57,
+    -0x1.8c34d25aadef6p-56,
+    -0x1.bf76229d3b917p-56,
+    0x1.1a62633145c07p-55,
+};
+/* pi = kPi + kPiLo and pi/2 = kPio2 + kPio2Lo (+ < 2^-106 relative) */
+constexpr double kPiLo = 0x1.1a62633145c07p-53;
+constexpr double kPio2 = 0x1.921fb54442d18p+0;
+constexpr double kPio2Lo = 0x1.1a62633145c07p-54;
+constexpr double k3Pio4 = 0x1.2d97c7f3321d2p+1;
+
+/* atan(r) ~ hi + lo for 0 <= r <= 1, with |lo| < 2^-9 |hi|.
+ *
+ * r >= 1/16 is reduced to t = (r - c) / (1 + r c), c = k/16 the nearest
+ * sixteenth, so atan r = atan c + atan t with |t| <= 1/32; r - c is exact
+ * (Sterbenz). The Taylor series of atan t through t^15 / 15 then leaves a
+ * remainder below 2^-64 |t|, for t = r < 1/16 as well. */
+inline void katan(double r, double &hi, double &lo)
+{
+  double t = r, base_hi = 0, base_lo = 0;
+  if (r >= 0x1p-4) {
+    const double k = round_int(16.0 * r);
+    const double c = k * 0x1p-4;
+    t = (r - c) / (1.0 + r * c);
+    base_hi = kAtanTabHi[int(k)];
+    base_lo = kAtanTabLo[int(k)];
+  }
+  const double z = t * t;
+  /* atan t = t + t z (-1/3 + z (1/5 - z (1/7 ...))) */
+  double p = -kInvOdd[7];
+  p = kInvOdd[6] + z * p;
+  p = -kInvOdd[5] + z * p;
+  p = kInvOdd[4] + z * p;
+  p = -kInvOdd[3] + z * p;
+  p = kInvOdd[2] + z * p;
+  p = -kInvOdd[1] + z * p;
+  const double tail = (t * z) * p;
+  double e;
+  two_sum(base_hi, t, hi, e);
+  lo = e + (base_lo + tail);
+}
+
+/* c - (hi + lo), for |c| > |hi| */
+inline double sub_from(double c, double c_lo, double hi, double lo)
+{
+  double s, e;
+  two_sum(c, -hi, s, e);
+  return s + (e + (c_lo - lo));
+}
+
+} // namespace
+
+double atan2(double y, double x)
+{
+  if (x != x || y != y) {
+    return x + y;
+  }
+  const double ay = std::fabs(y), ax = std::fabs(x);
+  const bool xneg = std::signbit(x);
+  double r;
+  if (ay == 0 || std::isinf(ax)) {
+    if (std::isinf(ay)) {
+      r = xneg ? k3Pio4 : kPio4;
+    }
+    else {
+      r = xneg ? kPi : 0.0;
+    }
+  }
+  else if (ax == 0 || std::isinf(ay)) {
+    r = kPio2;
+  }
+  else {
+    /* the quotient is correctly rounded and at most 1, for any finite
+     * nonzero x and y; no scaling is needed */
+    double hi, lo;
+    if (ay <= ax) {
+      katan(ay / ax, hi, lo);
+      r = xneg ? sub_from(kPi, kPiLo, hi, lo) : hi + lo;
+    }
+    else {
+      katan(ax / ay, hi, lo);
+      r = xneg ? sub_from(kPio2, kPio2Lo, -hi, -lo) : sub_from(kPio2, kPio2Lo, hi, lo);
+    }
+  }
+  return std::copysign(r, y);
+}
+
+double atan(double x)
+{
+  return atan2(x, 1.0);
+}
+
+double asin(double x)
+{
+  if (!(std::fabs(x) <= 1.0)) {
+    return quiet_nan();
+  }
+  return atan2(x, std::sqrt((1.0 - x) * (1.0 + x)));
+}
+
+double acos(double x)
+{
+  if (!(std::fabs(x) <= 1.0)) {
+    return quiet_nan();
+  }
+  return atan2(std::sqrt((1.0 - x) * (1.0 + x)), x);
 }
 
 } // namespace litestl::math::detmath

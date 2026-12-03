@@ -147,19 +147,30 @@ range-checked, aborting on violation, unless `LITESTL_PRED_CHECK_RANGE=0`.
 so code whose results feed decisions or goldens uses `detmath` instead.
 
 - **Functions:** `sin`, `cos`, `sincos`, `reduce_angle` (to (−π, π]), `exp`, `log`,
-  `log1p`, `sinh`, `cosh`, `asinh`, plus `ulp`.
+  `log1p`, `sinh`, `cosh`, `asinh`, `atan`, `atan2`, `asin`, `acos`, plus `ulp`.
 - **How:** Cody–Waite argument reduction with exactly generated split constants,
   Taylor kernels truncated below 2⁻⁶⁰, and only + − × ÷, `sqrt` and exact scaling.
   The library is compiled with the same strict flags as the predicates, so the
   consumer's flags don't matter.
-- **Same bits everywhere:** `test_detmath` pins a digest of the outputs, and GCC,
-  clang and MSVC (`/fp:precise`) produce the same one.
-- **Error bounds** are constants in the header (`kExpUlp`, `kSinCosAbs`, …), which
-  callers may use in error budgets. Under GCC the test checks them against
-  libquadmath. The measured worst cases are a third to a half of the stated bounds.
+  - `atan2` divides the smaller of |x|, |y| by the larger, reduces the quotient
+    against a table of atan(k/16) (hi + lo words) so the Taylor argument is at most
+    1/32, and adds the quadrant's multiple of π/2 in double-double.
+  - `atan(x)` is `atan2(x, 1)`.
+  - `acos(x)` is `atan2(√((1−x)(1+x)), x)` and `asin(x)` is `atan2(x, √((1−x)(1+x)))`.
+    1 − x is exact for x ≥ ½, so there is no cancellation near |x| = 1 and the bound
+    is relative everywhere.
+- **Same bits everywhere:** `test_detmath` pins two digests of the outputs (the
+  second covers the inverse trigonometric functions) and the bits at listed inputs.
+  GCC, clang and MSVC (`/fp:precise`) produce the same values.
+- **Error bounds** are constants in the header (`kExpUlp`, `kSinCosAbs`, `kAtanUlp`,
+  `kAsinAcosUlp`, …), which callers may use in error budgets. Under GCC the test
+  checks them against libquadmath. The measured worst cases are a third to a half of
+  the stated bounds; `asin` and `acos` reach about 0.6 of theirs at
+  `LITESTL_TEST_SCALE=25`.
 - **Domain:** the trigonometric functions accept |x| ≤ 1.5·2²⁰ and return NaN
-  beyond. The rest follow IEEE conventions for NaN, infinities and overflow.
-  Subnormal results lose the relative bound.
+  beyond; `asin` and `acos` accept |x| ≤ 1. The rest follow IEEE conventions for NaN,
+  infinities and overflow, and `atan2` follows C99 Annex F for signed zeros and
+  infinities. Subnormal results lose the relative bound.
 
 ## Hashing (`util/hash128.h`)
 

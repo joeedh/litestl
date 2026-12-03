@@ -128,6 +128,9 @@ struct VecTest {
               c,
               d ? "true" : "false",
               e ? "true" : "false");
+
+    pos.append(float3(float(a), float(b), c));
+    flag = (d ? 1 : 0) | (e ? 2 : 0);
   }
 
   static binding::types::Struct<VecTest> *defineBindings()

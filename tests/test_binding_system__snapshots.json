@@ -17,6 +17,6 @@
   },
   {
     "name": "test::VecTest print",
-    "value": "pos: (1.00, 2.00, 3.00)\nf: ()\nflag: 42\nstr: test\n\n"
+    "value": "pos: (1.00, 2.00, 3.00)\nf: ()\nflag: 1\nstr: test\n\n"
   }
 ]

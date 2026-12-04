@@ -1,22 +1,35 @@
-# litestl::solve — sparse symmetric orderings and factorizations
-# (documentation/solve.md). Its arithmetic lives in these .cc files, so the strict
-# FP flags are PRIVATE: the factor's bits don't depend on the consumer's flags.
+# litestl::solve — sparse symmetric orderings and factorizations, and the
+# solver core on top of them (documentation/solve.md).
+#
+# The strict FP flags are PUBLIC. The factorization's arithmetic lives in these
+# .cc files, but the solver core's term kinds are templates (terms.h) whose row
+# code is compiled in the consumer's translation units, so their bits depend on
+# the consumer's flags too. As in attr/, clang-cl gets clang's flag in place of
+# /fp:precise, which would allow contraction on a target with FMA.
 add_library(solve STATIC
   csr.cc
   amd.cc
   ldlt.cc
+  problem.cc
+  terms.cc
+  pattern.cc
+  assemble.cc
   csr.h
   amd.h
   ldlt.h
+  problem.h
+  terms.h
+  pattern.h
+  assemble.h
 )
 target_link_libraries(solve PUBLIC util)
 target_include_directories(solve PUBLIC .. ../..)
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  target_compile_options(solve PRIVATE /clang:-ffp-contract=off) # see attr/CMakeLists.txt
+  target_compile_options(solve PUBLIC /clang:-ffp-contract=off)
 elseif (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-  target_compile_options(solve PRIVATE /fp:precise)
+  target_compile_options(solve PUBLIC /fp:precise)
 else()
-  target_compile_options(solve PRIVATE
+  target_compile_options(solve PUBLIC
     -ffp-contract=off -fno-fast-math -fno-associative-math
     -fno-unsafe-math-optimizations -fno-reciprocal-math)
 endif()

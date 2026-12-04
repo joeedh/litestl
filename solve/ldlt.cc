@@ -171,6 +171,12 @@ Status Ldlt::analyze_ordered(const CsrView &a)
   for (int32_t k = 0; k < n; k++) {
     lp_[k + 1] = lp_[k] + lnz_[k];
   }
+  /* The factor dominates memory: release the old one first, and allocate
+   * exactly (a plain resize would round up by half). */
+  li_.clear_and_contract();
+  lx_.clear_and_contract();
+  li_.reserve_exact(size_t(nnz_l()));
+  lx_.reserve_exact(size_t(nnz_l()));
   li_.resize<false>(size_t(nnz_l()));
   lx_.resize<false>(size_t(nnz_l()));
   d_.resize<false>(size_t(n));

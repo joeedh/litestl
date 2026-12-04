@@ -88,7 +88,8 @@ public:
     }
     /* Elbow room for new elements between garbage collections. */
     nzmax = total + total / 5 + 2 * int64_t(n) + 1;
-    iw.resize(size_t(nzmax));
+    iw.reserve_exact(size_t(nzmax));
+    iw.resize<false>(size_t(nzmax));
     cnz = total;
     /* Rows ascend, so each list comes out sorted: lower neighbours first,
      * then the row's own upper neighbours. */

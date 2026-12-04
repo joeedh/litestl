@@ -143,12 +143,12 @@ void Run::newton_sqp(StrategyReport &rep)
     }
     /* The tests at x, in order: the floor, the KKT residual, then the last
      * step's decrease. */
-    if (merit0 >= 0.0 && phi <= c.energy_floor_rel * merit0) {
+    if (below_energy_floor(c, phi, merit0)) {
       rep.outcome = Outcome::Converged;
       rep.converged_by = ConvergedBy::EnergyFloor;
       return;
     }
-    if (resid <= c.grad_rel * g0) {
+    if (below_grad_floor(c, resid, g0)) {
       rep.outcome = Outcome::Converged;
       rep.converged_by = ConvergedBy::Gradient;
       return;

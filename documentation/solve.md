@@ -361,8 +361,10 @@ the solve's first iterate's energy and reduced gradient max-norm):
 
 1. a value that isn't finite ends the strategy, NotFinite;
 2. converged if E ≤ `energy_floor_rel` · E₀ (2⁻⁸⁰; exact problems reach 0, where
-   a relative decrease is 0/0; skipped for E₀ < 0);
-3. converged if ‖g‖∞ ≤ `grad_rel` · ‖g₀‖∞ (2⁻³⁰);
+   a relative decrease is 0/0; skipped for E₀ < 0), or if E ≤
+   `energy_floor_abs` (off by default);
+3. converged if ‖g‖∞ ≤ `grad_rel` · ‖g₀‖∞ (2⁻³⁰), or if ‖g‖∞ ≤
+   `grad_floor_abs` (off by default);
 4. converged if E decreased, by at most `energy_rel` (2⁻⁴⁰) of the previous
    |E|, and ‖g‖∞ ≤ `grad_stall_rel` · ‖g₀‖∞ (2⁻¹⁵). Local/global uses
    `local_global_energy_rel` (2⁻²⁰) and no gradient condition;
@@ -371,6 +373,14 @@ the solve's first iterate's energy and reduced gradient max-norm):
 
 - **At the start** of a strategy, tests 2 and 3 run on the current point, so a
   solve that starts at its minimum converges with no iteration.
+- **Absolute floors.** `energy_floor_abs` and `grad_floor_abs` default to 0,
+  which turns them off. They exist for a start that is exact apart from
+  rounding. There E₀ and g₀ are rounding noise themselves; no iteration can
+  reduce noise by 2⁻⁸⁰ or 2⁻³⁰, so the relative tests never pass and the
+  strategy ends Stalled. A caller that knows the scale of its energy sets the
+  floors at its noise level, and such a start then converges, usually with no
+  iteration. Each floor reports the same `converged_by` as its relative test
+  (`EnergyFloor`, `Gradient`).
 - **A small decrease is not a small energy.** Tests 2–4 are relative: an energy
   with a large constant part (a fixed soft pin, say) passes test 4 sooner than
   its free part alone would.
@@ -417,6 +427,7 @@ becomes SQP.
 - **Convergence** is judged at the top of each iteration, after the step is
   solved: test 2 on φ against the first φ, test 3 on max(stationarity, ‖C‖∞)
   against its first value, test 4 on the last accepted step's decrease of φ.
+  The absolute floors apply to φ and to max(stationarity, ‖C‖∞).
 
 ### The report
 
@@ -500,6 +511,12 @@ decision.
 - `test_solve_assembly`: the reduced H and g against a dense TᵀHT and Tᵀg on 60
   random problems with fixed and eliminated scalars and repeated blocks; and the
   determinism golden above.
+- `test_solve_convergence`: the absolute floors. An affine least-squares
+  problem whose minimum isn't representable, started 3·10⁻⁹ from it (E₀ about
+  10⁻¹⁶), and an ABF-like set of angle sums whose targets miss π by rounding
+  (E₀ = 0, ‖C‖∞ about 4·10⁻¹⁶, under SQP). Each ends Stalled with the
+  relative tests alone, and converges by `EnergyFloor` or `Gradient` when the
+  matching absolute floor is set.
 - `test_solve_core_large` (label `long`): Newton on a 100 × 100 spring grid
   (2·10⁴ unknowns) and local/global on a 70 × 70 one, to convergence, with the
   same bits at 1, 2 and 8 threads.

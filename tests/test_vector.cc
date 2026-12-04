@@ -76,9 +76,36 @@ static void test_remove_owning()
   }
 }
 
+/* reserve_exact keeps the elements, and a resize up to the reserved size
+ * doesn't reallocate. */
+static void test_reserve_exact()
+{
+  {
+    litestl::util::Vector<Owner, 2> v;
+    for (int k = 0; k < 5; k++) {
+      v.append(Owner(k));
+    }
+    v.reserve_exact(1000);
+    test_assert(v.size() == 5 && g_live == 5);
+    for (int k = 0; k < 5; k++) {
+      test_assert(*v[k].p == k);
+    }
+  }
+  test_assert(g_live == 0 && g_double_free == 0);
+
+  litestl::util::Vector<double> d;
+  d.reserve_exact(12345);
+  const double *before = d.data();
+  d.resize<false>(12345);
+  test_assert(d.data() == before && d.size() == 12345);
+  d.reserve_exact(10); /* never shrinks */
+  test_assert(d.data() == before);
+}
+
 int main()
 {
   test_remove_owning();
+  test_reserve_exact();
   using namespace litestl::util;
 
   {

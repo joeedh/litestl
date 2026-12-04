@@ -731,6 +731,15 @@ public:
     ensure_size(size);
   }
 
+  /** Like ensure_capacity, but allocates exactly @p size elements (ensure_capacity
+   * rounds up by about 1.5x for amortized appends). For large buffers of known size. */
+  void reserve_exact(size_t size)
+  {
+    if (size > capacity_) {
+      grow_to(size);
+    }
+  }
+
   /**
    * Resizes the vector to @p newsize elements.
    * @tparam construct_destruct When true (default), runs constructors for new elements
@@ -936,6 +945,11 @@ private:
 
     size_t new_capacity = (newsize + 1) << 1;
     new_capacity -= newsize >> 1;
+    grow_to(new_capacity);
+  }
+
+  void grow_to(size_t new_capacity)
+  {
     capacity_ = new_capacity;
     T *old = data_;
 

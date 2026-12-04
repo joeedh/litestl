@@ -14,6 +14,9 @@ add_library(solve STATIC
   terms.cc
   pattern.cc
   assemble.cc
+  line_search.cc
+  strategy.cc
+  strategy_iterative.cc
   csr.h
   amd.h
   ldlt.h
@@ -21,6 +24,10 @@ add_library(solve STATIC
   terms.h
   pattern.h
   assemble.h
+  line_search.h
+  linear_solver.h
+  strategy.h
+  strategy_run.h
 )
 target_link_libraries(solve PUBLIC util)
 target_include_directories(solve PUBLIC .. ../..)

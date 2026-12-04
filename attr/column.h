@@ -327,6 +327,19 @@ public:
     flags_ = ColumnFlags(flags);
     PagedStore<T> out(store.default_value(), int(store.page_shift()));
     out.resize(size);
+    /* A ReadBudget is charged for every page a run makes dense, before the
+     * run writes it: a Dense run's pages, and the pages a Constant run covers
+     * only in part. Runs ascend, so each page is charged at most once. */
+    const uint32_t shift = out.page_shift();
+    int64_t charged = -1; /* the last page charged */
+    auto charge_dense = [&](uint64_t p) {
+      if (int64_t(p) <= charged) {
+        return true;
+      }
+      charged = int64_t(p);
+      return !lim.budget || lim.budget->take_bytes(out.dense_page_bytes(uint32_t(p)));
+    };
+    auto page_end = [&](uint64_t p) { return (std::min)(uint64_t(size), (p + 1) << shift); };
     const uint32_t nruns = r.u32();
     uint64_t pos = 0;
     for (uint32_t k = 0; k < nruns && !r.failed(); k++) {
@@ -341,11 +354,25 @@ public:
       else if (kind == uint8_t(RunKind::Constant)) {
         T v;
         r.get(&v, sizeof(T));
+        const uint64_t end = pos + count, p0 = pos >> shift, p1 = (end - 1) >> shift;
+        if ((pos & ((1u << shift) - 1)) != 0 || end < page_end(p0)) {
+          if (!charge_dense(p0)) {
+            return false;
+          }
+        }
+        if (end != page_end(p1) && !charge_dense(p1)) {
+          return false;
+        }
         out.fill(uint32_t(pos), count, v);
       }
       else if (kind == uint8_t(RunKind::Dense)) {
         if (uint64_t(count) * sizeof(T) > r.remaining()) {
           return false;
+        }
+        for (uint64_t p = pos >> shift; p <= (pos + count - 1) >> shift; p++) {
+          if (!charge_dense(p)) {
+            return false;
+          }
         }
         for (uint32_t i = 0; i < count; i++) {
           T v;
@@ -363,6 +390,11 @@ public:
     }
     store = std::move(out);
     return true;
+  }
+
+  uint64_t resize_bytes(uint32_t n) const override
+  {
+    return store.table_bytes(n);
   }
 
   uint64_t version() const override

@@ -13,6 +13,7 @@
 #include "mix.h"
 #include "paged_store.h"
 #include "pool_ref.h"
+#include "read_budget.h"
 #include "../io/bytes.h"
 #include "../util/compiler_util.h"
 #include "../util/hash128.h"
@@ -38,6 +39,8 @@ struct ReadLimits {
   /** Test-only: false skips the trailing content-hash check, so fuzzers reach
    * the structural validation behind it. */
   bool verify_hash = true;
+  /** Shared across the reads of one load (read_budget.h); null: unbudgeted. */
+  ReadBudget *budget = nullptr;
 };
 
 class ColumnBase;
@@ -104,6 +107,10 @@ public:
   /** Reads data written by write() into this (already typed) column;
    * returns false on malformed input or limit violation (column unspecified). */
   virtual bool read_data(io::ByteReader &r, const ReadLimits &lim) = 0;
+  /** Bytes resize(n) allocates on an empty column (a page table, or a flat
+   * array for unpaged columns): what AttrGroup::read charges to a ReadBudget
+   * before the column is sized. read_data charges whatever else it allocates. */
+  virtual uint64_t resize_bytes(uint32_t n) const = 0;
 
   /** Never-before-seen value after any mutation (process-wide counter). */
   virtual uint64_t version() const = 0;

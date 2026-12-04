@@ -300,6 +300,17 @@ public:
   {
     return uint32_t(pages_.size());
   }
+  /** Bytes of the page table resize(n) allocates on an empty store. */
+  uint64_t table_bytes(uint32_t n) const
+  {
+    return uint64_t(n ? ((n - 1) >> shift_) + 1 : 0) * sizeof(Page);
+  }
+  /** Bytes of page p's buffer once dense: its live elements (a short last
+   * page has fewer than page_size()). */
+  uint64_t dense_page_bytes(uint32_t p) const
+  {
+    return uint64_t(page_live_count(p)) * sizeof(T);
+  }
   const T &default_value() const
   {
     return default_;

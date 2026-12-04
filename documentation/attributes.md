@@ -11,6 +11,7 @@ on.
 | `attr/value_ops.h` | `ValueOps<T>`: mix behaviour per value family |
 | `attr/mix.h` | `MixPolicy`, `MixBatch`, `ValidatedMixBatch`, `MixContext` |
 | `attr/column_base.h` | `ColumnBase` (the open interface), `ColumnFlags`, `ColumnType`, `ReadLimits` |
+| `attr/read_budget.h` | `ReadBudget`: cells and bytes shared by every read of one load |
 | `attr/column.h` | `Column<T, Ops>`: typed column, canonical hash and serialisation |
 | `attr/bool_column.h` | `BoolColumn` |
 | `attr/registry.h` | `ColumnTypeRegistry`: type key → column class |
@@ -263,8 +264,30 @@ typical use is a topology hash that leaves out geometry columns.
 **`AttrGroup::read`:**
 - checks the stream's builtin layout against the owner's;
 - parses into a staging group, under `ReadLimits` checked before any allocation;
+- charges `ReadLimits::budget`, when set (see "Read budgets" below);
 - verifies the trailing hash;
 - replaces the target's contents **only on success**.
+
+## Read budgets
+
+- **Why.** `ReadLimits` caps each column on its own, but a stream a few MB long can still ask for
+  GB: every column is sized to the group's size (a page table each), one changed element makes a
+  page dense, and hashing walks every element. A load that reads several groups and a pool store
+  needs one budget across all of them.
+- **`ReadBudget`** (`attr/read_budget.h`), shared through `ReadLimits::budget` and
+  `PoolReadLimits::budget` (null: unbudgeted):
+  - `max_cells` caps the sum of column sizes over every group read, which also bounds hashing time;
+  - `charge(bytes)` is asked before each allocation, and false fails the read;
+  - `cells` and `bytes` count what was charged; `refused` tells a refusal from a malformed stream.
+- **What is charged, before it is allocated:**
+  - `AttrGroup::read`: each column's size in cells and `ColumnBase::resize_bytes(size)` (its page
+    table, or a flat array for an unpaged column);
+  - `Column::read_data`: every page of a Dense run, and the pages a Constant run covers in part;
+  - `InternPool::read_entries`: each entry's node, slot word and serialized size.
+- **An upper bound, not an account.** A short run is written Dense even when it matches the page's
+  uniform value, so a page can be charged and stay uniform.
+- **Errors:** `"read: over the read budget"` and `"pool read: over the read budget"`.
+- **Custom columns** implement `resize_bytes` and charge anything else `read_data` allocates.
 
 ## Registry
 

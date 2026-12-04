@@ -73,6 +73,10 @@ public:
   {
     return uint32_t(v.size());
   }
+  uint64_t resize_bytes(uint32_t n) const override
+  {
+    return uint64_t(n) * sizeof(Pair);
+  }
   void resize(uint32_t n) override
   {
     v.resize(n, def);
@@ -472,6 +476,89 @@ static void test_read_failures_and_fuzz()
   test_assert(accepted_corrupt < 40); /* the trailing hash rejects nearly all corruption */
 }
 
+/* ReadBudget: cells and bytes are charged before they are allocated, and a
+ * refusal fails the read with its own message, leaving the group unchanged */
+static void test_read_budget()
+{
+  auto owner = [] {
+    AttrGroup o(2); /* 4 elements a page */
+    o.add_builtin<Column<int32_t>>("b0", 3);
+    o.add_builtin<Column<float>>("tmp", 0.0f, ColumnFlags::Temp);
+    return o;
+  };
+  AttrGroup g = owner();
+  g.resize(24);
+  g.builtin<Column<int32_t>>(0).fill(5, 2, 9);
+  g.ensure<Column<int32_t>>("u")->fill(0, 10, 5); /* a Constant run ending inside page 2 */
+  io::ByteWriter w;
+  g.write(w);
+  const char *err = nullptr;
+  const uint64_t tables = g.builtin<Column<int32_t>>(0).resize_bytes(24) +
+                          g.builtin<Column<float>>(1).resize_bytes(24) + g.find<Column<int32_t>>("u")->resize_bytes(24);
+  const uint64_t dense = 4 * sizeof(int32_t);
+  /* counted exactly: three tables; b0's one Dense run (elements 0-6: runs
+   * shorter than kRunMin are written Dense) over pages 0 and 1; and page 2 of
+   * u, which its Constant run covers in part. b0's page 0 stays uniform in
+   * memory: the budget is an upper bound. */
+  {
+    ReadBudget b;
+    ReadLimits lim;
+    lim.budget = &b;
+    AttrGroup o = owner();
+    io::ByteReader r(w.data(), w.size());
+    test_assert(o.read(r, lim, &err) && o.content_hash() == g.content_hash());
+    test_assert(b.cells == 72 && b.bytes == tables + 3 * dense && !b.refused);
+  }
+  /* too few cells */
+  {
+    ReadBudget b;
+    b.max_cells = 71;
+    ReadLimits lim;
+    lim.budget = &b;
+    AttrGroup o = owner();
+    o.ensure<Column<int32_t>>("keep");
+    io::ByteReader r(w.data(), w.size());
+    test_assert(!o.read(r, lim, &err) && b.refused && o.find_any("keep"));
+    test_assert(std::string_view(err) == "read: over the read budget");
+  }
+  /* the charge says no at the dense page, inside read_data */
+  {
+    ReadBudget b;
+    uint64_t left = g.builtin<Column<int32_t>>(0).resize_bytes(24) + dense + dense / 2; /* b0: table, page 0 */
+    b.charge = [&](uint64_t n) {
+      if (n > left) {
+        return false;
+      }
+      left -= n;
+      return true;
+    };
+    ReadLimits lim;
+    lim.budget = &b;
+    AttrGroup o = owner();
+    io::ByteReader r(w.data(), w.size());
+    test_assert(!o.read(r, lim, &err) && b.refused);
+    test_assert(std::string_view(err) == "read: over the read budget");
+  }
+  /* amplification: one element in every page makes every page dense, and
+   * each is charged */
+  {
+    AttrGroup big = owner();
+    big.resize(4096);
+    for (uint32_t i = 0; i < 4096; i += 4) {
+      big.builtin<Column<int32_t>>(0).set(i, 7);
+    }
+    io::ByteWriter wb;
+    big.write(wb);
+    ReadBudget b;
+    ReadLimits lim;
+    lim.budget = &b;
+    AttrGroup o = owner();
+    io::ByteReader r(wb.data(), wb.size());
+    test_assert(o.read(r, lim, &err));
+    test_assert(b.bytes >= 1024 * dense);
+  }
+}
+
 #ifdef HAVE_FORK
 /* A1: a write through a reference held across share() is detected. */
 static void test_stale_reference_detected()
@@ -626,6 +713,7 @@ int main()
   test_open_extension_and_custom();
   test_canonical_forms();
   test_read_failures_and_fuzz();
+  test_read_budget();
 #ifdef HAVE_FORK
   test_stale_reference_detected();
 #endif

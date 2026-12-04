@@ -48,6 +48,7 @@ endif()
 add_subdirectory(platform)
 add_subdirectory(util)
 add_subdirectory(math)
+add_subdirectory(solve)
 add_subdirectory(extern)
 add_subdirectory(binding)
 

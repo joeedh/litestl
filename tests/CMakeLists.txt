@@ -110,6 +110,7 @@ test(test_solve_ldlt.cc solve)
 test_long(test_solve_ldlt_large.cc solve)
 test(test_solve_core.cc solve)
 test(test_solve_assembly.cc solve)
+test(test_solve_convergence.cc solve)
 test_long(test_solve_core_large.cc solve)
 # Compile-fail tests: each snippet must be rejected by the compiler with the
 # expected diagnostic (attr schemas hoist attribute shape errors to compile

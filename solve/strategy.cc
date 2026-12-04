@@ -81,6 +81,17 @@ template <typename T> void resize_exact(util::Vector<T> &v, size_t n)
 
 } // namespace
 
+bool below_energy_floor(const ConvergenceOptions &c, double e, double e0)
+{
+  return (e0 >= 0.0 && e <= c.energy_floor_rel * e0) ||
+         (c.energy_floor_abs > 0.0 && e <= c.energy_floor_abs);
+}
+
+bool below_grad_floor(const ConvergenceOptions &c, double g, double g0)
+{
+  return g <= c.grad_rel * g0 || (c.grad_floor_abs > 0.0 && g <= c.grad_floor_abs);
+}
+
 Outcome outcome_of(Status s)
 {
   return s == Status::NotFinite ? Outcome::NotFinite : Outcome::FactorizationFailed;
@@ -135,10 +146,10 @@ void Run::accept()
 ConvergedBy Run::converged_at_start() const
 {
   const ConvergenceOptions &c = opt.convergence;
-  if (E0 >= 0.0 && E <= c.energy_floor_rel * E0) {
+  if (below_energy_floor(c, E, E0)) {
     return ConvergedBy::EnergyFloor;
   }
-  if (gnorm <= c.grad_rel * g0) {
+  if (below_grad_floor(c, gnorm, g0)) {
     return ConvergedBy::Gradient;
   }
   return ConvergedBy::None;
@@ -147,10 +158,10 @@ ConvergedBy Run::converged_at_start() const
 ConvergedBy Run::converged_after(double e_prev, double small_rel, bool need_grad) const
 {
   const ConvergenceOptions &c = opt.convergence;
-  if (E0 >= 0.0 && E <= c.energy_floor_rel * E0) {
+  if (below_energy_floor(c, E, E0)) {
     return ConvergedBy::EnergyFloor;
   }
-  if (gnorm <= c.grad_rel * g0) {
+  if (below_grad_floor(c, gnorm, g0)) {
     return ConvergedBy::Gradient;
   }
   if (E < e_prev && e_prev - E <= small_rel * std::fabs(e_prev) &&

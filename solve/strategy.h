@@ -79,9 +79,10 @@ enum class ConvergedBy : uint8_t {
   None,
   /** The direct strategy's solve. */
   Direct,
-  /** E <= energy_floor_rel · E₀ (exact problems reach 0). */
+  /** E <= energy_floor_rel · E₀ (exact problems reach 0), or E <=
+   * energy_floor_abs. */
   EnergyFloor,
-  /** ‖g‖∞ <= grad_rel · ‖g₀‖∞. */
+  /** ‖g‖∞ <= grad_rel · ‖g₀‖∞, or ‖g‖∞ <= grad_floor_abs. */
   Gradient,
   /** A decrease of at most energy_rel of the previous |E|, with
    * ‖g‖∞ <= grad_stall_rel · ‖g₀‖∞ (local/global: at most
@@ -100,8 +101,8 @@ enum class Determinism : uint8_t {
 
 /** The convergence tests, checked after each iteration in this order:
  *  1. a value that isn't finite ends the strategy (NotFinite);
- *  2. E <= energy_floor_rel · E₀;
- *  3. ‖g‖∞ <= grad_rel · ‖g₀‖∞;
+ *  2. E <= energy_floor_rel · E₀, or E <= energy_floor_abs;
+ *  3. ‖g‖∞ <= grad_rel · ‖g₀‖∞, or ‖g‖∞ <= grad_floor_abs;
  *  4. E decreased, by at most energy_rel times the previous |E|, and
  *     ‖g‖∞ <= grad_stall_rel · ‖g₀‖∞;
  *  5. an iteration without a decrease is a stall, never convergence;
@@ -111,6 +112,14 @@ enum class Determinism : uint8_t {
 struct ConvergenceOptions {
   double energy_floor_rel = 0x1p-80;
   double grad_rel = 0x1p-30;
+  /** Absolute floors, off at 0 (the default). The relative tests can't pass
+   * when the start is exact apart from rounding: E₀ and g₀ are then rounding
+   * noise themselves, which no iteration reduces by 2⁻⁸⁰ or 2⁻³⁰, and the
+   * strategy would end Stalled. A caller that knows its energy's scale sets
+   * these to the noise level, so such a start converges. With a constraint
+   * set they apply to the merit and to max(stationarity, ‖C‖∞). */
+  double energy_floor_abs = 0.0;
+  double grad_floor_abs = 0.0;
   double energy_rel = 0x1p-40;
   double grad_stall_rel = 0x1p-15;
   /** Local/global's test 4: a decrease of at most this times the previous E. */

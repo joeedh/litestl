@@ -90,5 +90,8 @@ private:
 };
 
 Outcome outcome_of(Status s);
+/** Convergence tests 2 and 3, relative and absolute. */
+bool below_energy_floor(const ConvergenceOptions &c, double e, double e0);
+bool below_grad_floor(const ConvergenceOptions &c, double g, double g0);
 
 } // namespace litestl::solve::detail

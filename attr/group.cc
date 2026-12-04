@@ -526,9 +526,13 @@ bool AttrGroup::read(io::ByteReader &r, const ReadLimits &lim, const char **err)
       return fail("read: builtin layout mismatch");
     }
     util::UniquePtr<ColumnBase> col = mine.new_like(0);
+    if (lim.budget && !(lim.budget->take_cells(size) && lim.budget->take_bytes(col->resize_bytes(size)))) {
+      return fail("read: over the read budget");
+    }
     if (has_data) {
       if (!col->read_data(r, lim) || col->size() != size) {
-        return fail("read: malformed builtin column data");
+        return fail(lim.budget && lim.budget->refused ? "read: over the read budget"
+                                                      : "read: malformed builtin column data");
       }
     }
     else {
@@ -558,8 +562,11 @@ bool AttrGroup::read(io::ByteReader &r, const ReadLimits &lim, const char **err)
       return fail("read: truncated or duplicate column");
     }
     util::UniquePtr<ColumnBase> col = t->create(def.data(), page_shift_);
+    if (lim.budget && !(lim.budget->take_cells(size) && lim.budget->take_bytes(col->resize_bytes(size)))) {
+      return fail("read: over the read budget");
+    }
     if (!col->read_data(r, lim) || col->size() != size) {
-      return fail("read: malformed column data");
+      return fail(lim.budget && lim.budget->refused ? "read: over the read budget" : "read: malformed column data");
     }
     std::string tmp(nm);
     staging.cols_.append(Slot{util::string(tmp.c_str()), std::move(col)});

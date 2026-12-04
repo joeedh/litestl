@@ -432,6 +432,26 @@ static void test_round_trip_and_read_failures()
     io::ByteReader r2(s.data(), s.size());
     test_assert(!t2.store.read(r2, lim));
   }
+  /* a ReadBudget: each entry charged at least its serialized size; a refusal
+   * fails the read with its own message */
+  {
+    const auto s = craft({{1, 2, 3}, {2}}, {kNoRef, kNoRef});
+    ReadBudget b;
+    PoolReadLimits lim = nohash;
+    lim.budget = &b;
+    Owner t;
+    io::ByteReader r(s.data(), s.size());
+    test_assert(t.store.read(r, lim) && !b.refused && b.bytes >= s.size() - 40);
+    ReadBudget no;
+    uint64_t calls = 0;
+    no.charge = [&](uint64_t) { return ++calls < 2; };
+    lim.budget = &no;
+    Owner t2;
+    io::ByteReader r2(s.data(), s.size());
+    const char *err = nullptr;
+    test_assert(!t2.store.read(r2, lim, &err) && no.refused && calls == 2);
+    test_assert(std::string_view(err) == "pool read: over the read budget");
+  }
   /* a stale owner stream with a dangling group ref: audit rejects it */
   {
     Owner t;

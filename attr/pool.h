@@ -26,6 +26,7 @@
 #include "paged_store.h"
 #include "pool_ref.h"
 #include "pool_slots.h"
+#include "read_budget.h"
 #include "../io/bytes.h"
 #include "../util/function.h"
 #include "../util/hash128.h"
@@ -39,6 +40,10 @@ struct PoolReadLimits {
   uint32_t max_slots = 1u << 26;            /* per pool */
   uint64_t max_entry_bytes = 1ull << 30;    /* serialized bytes of one entry */
   bool verify_hash = true;                  /* test-only: false lets fuzzers past the trailing hash */
+  /** Shared across the reads of one load (read_budget.h); null: unbudgeted.
+   * Each entry is charged its node and its serialized size, before it is
+   * interned. */
+  ReadBudget *budget = nullptr;
 };
 
 /* ------------------------------------------------------------------------
@@ -452,6 +457,10 @@ public:
       }
       if (before - r.remaining() > lim.max_entry_bytes) {
         return fail("pool read: entry exceeds max_entry_bytes");
+      }
+      if (lim.budget && !lim.budget->take_bytes(sizeof(Node) + sizeof(detail::SlotWord) + (before - r.remaining())))
+      {
+        return fail("pool read: over the read budget");
       }
       bool miss = false;
       intern(std::move(v), &miss);

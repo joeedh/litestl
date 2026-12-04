@@ -1,16 +1,27 @@
 # Sparse symmetric solvers (`solve/`)
 
-The `solve` target factors sparse symmetric positive definite (SPD) matrices. It
-is deterministic: for the same input it gives the same bits on any machine and
-any thread count. That is the strict mode of UberTopo's UV solvers; Eigen's
-sparse solvers are vectorized and can't make that promise, so they are used only
-as the test oracle and the benchmark baseline.
+The `solve` target factors sparse symmetric positive definite (SPD) matrices, and
+on top of that runs a generic nonlinear solver core: energies built from term
+kinds, minimized by a ladder of strategies. It is deterministic: for the same
+input it gives the same bits on any machine and any thread count. That is the
+strict mode of UberTopo's UV solvers; Eigen's sparse solvers are vectorized and
+can't make that promise, so they are used only as the test oracle and the
+benchmark baseline.
 
 | Header | What |
 |---|---|
 | `solve/csr.h` | `CsrView` (a CSR matrix that doesn't own its arrays), `check_pattern`, `multiply`, `norm_inf` |
 | `solve/amd.h` | `amd_order`: the approximate minimum degree fill-reducing ordering |
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
+| `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
+| `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d`; `smallest_positive_root`, `eigen_sym2`, `project_psd` |
+| `solve/pattern.h` | `Pattern`: the reduced Hessian's sparsity and the fixed gather lists |
+| `solve/assemble.h` | `Assembler`: deterministic energies, gradients, Hessians and step limits; `dot`, `max_abs` |
+| `solve/line_search.h` | `armijo_backtrack` |
+| `solve/linear_solver.h` | `LinearSolver`, the interface strategies factor through, and `LdltSolver` |
+| `solve/strategy.h` | `Solver`, `SolveOptions`, `StrategyKind`, `Budget`, `SolveReport` |
+
+The solver core's sections start at [The solver core](#the-solver-core).
 
 ## Input: `CsrView`
 
@@ -143,7 +154,7 @@ reproduces Eigen's nnz(L) exactly, so the differences come from the orderings.
   across sizes. `bench_ldlt --fill` measures this cheaply (symbolic analysis
   only).
 
-## Determinism and threading
+## Determinism and threading (LDLᵀ)
 
 - **Serial by design.** Ordering, analysis, factorization and solves run on the
   calling thread. A simplicial factorization is a chain of dependent column
@@ -151,10 +162,11 @@ reproduces Eigen's nnz(L) exactly, so the differences come from the orderings.
   (independent subtrees of the elimination tree) isn't needed for the targets
   below. So the results can't depend on the thread count.
 - **Strict FP.** The arithmetic lives in the `.cc` files, compiled with
-  `-ffp-contract=off -fno-fast-math` (`/fp:precise` and `/clang:-ffp-contract=off`
-  under MSVC-style drivers) as `PRIVATE` flags, so a consumer's flags don't
-  matter. Only + − × ÷ are used, and IEEE rounds each of them correctly, so the
-  bits are the same on every platform.
+  `-ffp-contract=off -fno-fast-math` (`/clang:-ffp-contract=off` under clang-cl,
+  `/fp:precise` under MSVC). The flags are `PUBLIC`, because the solver core's
+  term kinds are compiled in the consumer (below). Only + − × ÷ are used, and
+  IEEE rounds each of them correctly, so the bits are the same on every
+  platform.
 - **Several right-hand sides** get the same bits as when solved one at a time.
 - **Golden.** `test_solve_ldlt` hashes the factors (permutation, tree, L, D) and
   solutions of three matrices at 1, 2 and 8 bands, and compares them against a
@@ -194,6 +206,258 @@ so both see the same machine load.
   for LSCM. That is UberTopo's OI-UV-10 (a nested-dissection ordering with a
   supernodal or vertex-blocked factorization, W9b).
 
+## The solver core
+
+A generic minimizer for energies that are sums of small terms over blocks of
+variables. It knows nothing of UVs: UberTopo's UV recipes (LSCM, Tutte, ABF++,
+ARAP, symmetric Dirichlet) define their term kinds and pass their budgets and
+tolerances as options.
+
+```cpp
+solve::Problem problem(blocks, 2);       // blocks of dimension 2
+problem.add_kind(&springs);              // kinds are not owned
+problem.add_kind(&guard);                // a guard-only kind: step limits only
+problem.fix_block(pin);                  // fixed variables are eliminated
+solve::Solver solver;
+solver.prepare(problem);                 // variable map, pattern, buffers: once
+solve::SolveOptions opt;
+opt.strategies = {{solve::StrategyKind::Newton, {100, 400}},
+                  {solve::StrategyKind::Lbfgs, {500, 1000}},
+                  {solve::StrategyKind::GradientDescent, {1000, 2000}}};
+solve::SolveReport r = solver.solve(x, opt);   // x: every scalar, in and out
+```
+
+### Problems
+
+- **Variables** are `blocks` blocks of `block_dim` scalars; scalar
+  s = block · block_dim + component. `blocks · block_dim` is at most `INT32_MAX`.
+- **Fixed scalars** (`fix`, `fix_block`) keep the value x holds when the solve
+  starts.
+- **Linear equalities** x[dependent] = constant + Σ coef · x[scalar] are
+  eliminated: the strategies solve for the remaining free scalars (the reduced
+  variables), so reduced systems stay SPD and LDLᵀ needs no pivoting. The caller
+  picks the dependent. Its right-hand side may name free and fixed scalars but
+  no eliminated one. A general a·x = b is put in this form by choosing a scalar
+  with a nonzero coefficient.
+- **`VariableMap`** numbers the free scalars in scalar order. An eliminated
+  scalar expands into its free scalars' reduced indices with the equality's
+  coefficients, so the full step of a reduced step p is dx = T p, the reduced
+  Hessian is Tᵀ H T and the reduced gradient Tᵀ g. Eliminated scalars are
+  recomputed from their equalities after every step.
+- **`Solver::prepare`** reports a `ProblemError`: `BadSize`, `OutOfRange`,
+  `FixedDependent`, `DuplicateDependent`, `ChainedDependent`, `KindDimMismatch`,
+  `TooLarge` (more than `INT32_MAX` slots, contributions or nonzeros).
+- **Kinds are evaluated in the order they were added.** That order is part of
+  what fixes the result's bits.
+
+### Term kinds
+
+- **A kind** is a class over its own rows, stored struct-of-arrays. The base
+  `TermKind` holds each row's blocks, weight and enabled flag; a kind adds its
+  own columns (rest frames, targets, local rotations).
+- **Dispatch is once per kind and chunk of rows.** The core calls a kind's
+  virtual range method (`energy`, `energy_gradient`, `hessian`, `max_step`,
+  `local_step`, `first_nonfinite`) for a chunk, and the kind loops over the rows
+  on its typed arrays. There is no central switch over kinds.
+- **The CRTP bases** write those loops. Derived classes supply per-row functions
+  of the row's gathered variables `xs` (arity · dim scalars, block by block),
+  unweighted; the base applies the weight, zeroes disabled rows and writes each
+  row's output at its fixed slot:
+
+  | Base | Derived supplies | Second-order form |
+  |---|---|---|
+  | `HessianKind<D, Arity, Dim>` | `row_energy`, `row_gradient` (returns the energy too), `row_hessian(row, xs, project, h)` | the local Hessian, projected to PSD when asked |
+  | `ResidualKind<D, Arity, Dim, M>` | `row_residual(row, xs, r, J)` (J may be null) | Gauss–Newton: energy ½ w rᵀr, gradient w Jᵀr, Hessian w JᵀJ |
+  | `GuardKind<D, Arity, Dim>` | `row_max_step` | none: no energy, only a step limit |
+
+  Optional members, found by `requires`: `row_max_step(row, xs, dxs, invalid)`,
+  `row_local_step(row, xs)` (local/global's local fit), and
+  `static constexpr bool kConstantHessian` (`HessianKind`) or `kLinear`
+  (`ResidualKind`) for a Hessian that doesn't depend on x. A row reads at most
+  16 scalars.
+- **Threading.** Calls for disjoint row ranges run concurrently, so a kind writes
+  only its rows' outputs and, in `local_step`, its rows' state.
+- **Projection to PSD.** A kind projects its own Hessian when `project` is set.
+  `eigen_sym2` gives the closed-form eigensystem of a symmetric 2 × 2 block;
+  `project_psd(h, n, floor)` raises a dense matrix's eigenvalues below `floor` by
+  cyclic Jacobi rotations in a fixed order (deterministic), and leaves a matrix
+  that needs no clamp, or holds a non-finite value, bit for bit as it was.
+- **Step limits.** `max_step(x, dx)` is the largest t keeping every row valid.
+  `smallest_positive_root(a, b, c)` is the smallest t > 0 of a t² + b t + c, for
+  a quantity c > 0 now, in the cancellation-free form. `FlipGuard2d` is the
+  ready-made guard: rows of three 2-D blocks, valid while orientation ·
+  det[p1 − p0, p2 − p0] > 0. A row that is invalid already sets no limit and is
+  counted (`StepLimit::invalid`): a guard keeps a map valid, it can't repair one.
+- **FP flags are PUBLIC.** Kinds' row code is compiled in the consumer's
+  translation units, so `solve` passes `-ffp-contract=off -fno-fast-math` (and
+  the MSVC-driver equivalents) to its consumers, and `terms.h` refuses
+  `-ffast-math`.
+
+### Deterministic assembly
+
+- **Slots.** Each kind writes per-row local gradients (arity · dim doubles) and
+  local Hessians (the packed upper triangle) into flat slot buffers at fixed
+  strides. Chunks never share a slot.
+- **The pattern is built once** (`Pattern::build`, in `prepare`): the reduced
+  Hessian's upper triangle (`Storage::Upper`), every diagonal entry present, plus
+  for each reduced gradient entry and each nonzero the list of (slot,
+  coefficient) contributions. Lists are in generation order — kind, row, local
+  entry, expansion — via stable counting sorts. With no equalities every
+  coefficient is 1 and the coefficient arrays are empty.
+- **Assembly gathers.** Each nonzero and each gradient entry sums its list
+  serially, in that fixed order. Nonzeros are split among threads, but no sum
+  depends on the split: there is no scatter and no atomic.
+- **Reductions use fixed chunks.** Energies, `dot`, `max_abs` and step limits go
+  through `task::parallel_reduce` with `SolveOptions::chunk` (default
+  `kDefaultChunk` = 4096) rows or entries a chunk, combined in chunk order on
+  the calling thread; kinds are combined in the order they were added. The chunk
+  is a constant, never derived from the hardware; changing it regroups sums and
+  changes bits.
+- **The matrix is factored by `LinearSolver`**, `LdltSolver` by default: the
+  symbolic analysis on the first factorization of a `Solver`'s pattern, then a
+  numeric factorization per iteration (once in all for local/global).
+
+### Strategies
+
+`SolveOptions::strategies` lists the strategies to try, in order, each with a
+`Budget` of iterations and evaluations. An evaluation is one energy and gradient
+evaluation at a point; each line-search trial is one. The point a strategy
+starts from was evaluated before it (by the solve, or by the strategy before
+it) and isn't charged to it. Budgets never count time.
+
+| Strategy | Applies when | One iteration |
+|---|---|---|
+| `Direct` | every kind with an energy has a constant Hessian; no constraint set | factor H, x ← x − H⁻¹g, evaluate once; converged |
+| `LocalGlobal` | as Direct, plus a kind with a local step | kinds fit their local variables; x ← x − H⁻¹g with H factored once; evaluate |
+| `Newton` | every kind with an energy has a second-order form | factor H + μ·max\|h_ii\|·I (damping below), line search on −H⁻¹g from t = 1 |
+| `Lbfgs` | no constraint set | two-loop recursion over the last `lbfgs_history` pairs, line search from t = 1 |
+| `GradientDescent` | no constraint set | line search on −g from t = 1/‖g‖∞, then twice the last accepted step |
+
+- **Newton or Gauss–Newton.** Each kind gives the form it has, so one Newton
+  strategy covers both. `project_hessian` (default on) asks Hessian kinds to
+  project theirs.
+- **Levenberg–Marquardt damping** (`DampingOptions`). μ starts at 0. A failed
+  factorization (Singular or Indefinite) raises μ to `first` (2⁻³⁰), then ×
+  `factor` (2⁵) per retry; above `max` (2¹⁰) the strategy ends
+  FactorizationFailed. A step without a decrease raises μ for the next
+  iteration; an accepted step lowers it (÷ `factor`, to 0 below `first`). The
+  shift is the Ldlt regularization hook.
+- **Local/global.** The local step refits each row's local variables (ARAP's
+  rotations); with them fixed the energy is quadratic in x, with a constant
+  matrix, so the global step is one solve. The first evaluation follows the
+  first local step, so n rounds cost n + 1 evaluations (UberTopo's ARAP budget
+  is {50, 51}). Every round is accepted; one that doesn't decrease the energy is
+  a stall.
+- **L-BFGS** keeps only pairs with sᵀy > 0. With no pairs it takes a
+  steepest-descent step of max-norm 1. A failed line search clears the history.
+- **Escalation.** A strategy that ends Stalled, BudgetExhausted, NotFinite,
+  FactorizationFailed or NotApplicable hands its last finite iterate to the
+  next. The solve's outcome is the last strategy's.
+
+### Convergence
+
+Checked after each iteration, in this order (`ConvergenceOptions`; E₀ and g₀ are
+the solve's first iterate's energy and reduced gradient max-norm):
+
+1. a value that isn't finite ends the strategy, NotFinite;
+2. converged if E ≤ `energy_floor_rel` · E₀ (2⁻⁸⁰; exact problems reach 0, where
+   a relative decrease is 0/0; skipped for E₀ < 0);
+3. converged if ‖g‖∞ ≤ `grad_rel` · ‖g₀‖∞ (2⁻³⁰);
+4. converged if E decreased, by at most `energy_rel` (2⁻⁴⁰) of the previous
+   |E|, and ‖g‖∞ ≤ `grad_stall_rel` · ‖g₀‖∞ (2⁻¹⁵). Local/global uses
+   `local_global_energy_rel` (2⁻²⁰) and no gradient condition;
+5. an iteration without a decrease is a stall, never convergence;
+   `stall_iterations` (3) in a row end the strategy, Stalled.
+
+- **At the start** of a strategy, tests 2 and 3 run on the current point, so a
+  solve that starts at its minimum converges with no iteration.
+- **A small decrease is not a small energy.** Tests 2–4 are relative: an energy
+  with a large constant part (a fixed soft pin, say) passes test 4 sooner than
+  its free part alone would.
+- **Accepting a stalled budget.** `SolveReport::converged_or_decreasing()` is true
+  when the solve converged, or its last strategy ran out of its budget while its
+  last iteration still decreased the energy (UberTopo's acceptance rule).
+
+### Line search
+
+`armijo_backtrack` (`LineSearchOptions`):
+
+- The first trial is min(t_natural, `first_step_of_max_step` (0.8) · the
+  smallest row `max_step` along the step). Every trial is below the step limit,
+  so a guard row never becomes invalid at an accepted point or at a trial.
+- A trial is accepted when its value is finite, strictly below φ(0), and at most
+  φ(0) + `armijo` (2⁻¹³) · t · φ'(0). Otherwise t × `backtrack` (½), up to
+  `max_backtracks` (30) times.
+- A non-finite trial is rejected like any other, so a barrier energy that is
+  infinite past a boundary is simply backtracked from.
+- No step is tried when φ'(0) ≥ 0. A search that accepts nothing makes the
+  iteration a stall; one that runs out of evaluations ends the strategy,
+  BudgetExhausted, not decreasing.
+
+### Constraint sets (SQP)
+
+Nonlinear equalities C(x) = 0 (ABF++'s angle constraints) go through a
+`ConstraintSet` on the problem. Only `Newton` applies to such a problem; it
+becomes SQP.
+
+- **The set solves the step.** `step(in, p)` gets x, the energy's reduced
+  Hessian H (Upper CSR) and gradient g, and returns the p that minimizes
+  ½ pᵀHp + gᵀp subject to C(x) + J p = 0, by its own elimination and its own
+  linear solver. It owns the multipliers λ and reports ‖λ‖∞ and the
+  stationarity ‖g + Jᵀλ‖∞.
+- **What the set adds itself.** The constraints' curvature Σ λᵢ ∇²Cᵢ belongs in
+  the Lagrangian's Hessian; a set that wants Newton's quadratic rate adds it
+  (ABF++ drops it). A singular reduced matrix is the set's to regularize, through
+  `Ldlt::factorize`'s shift; a regularized solve is then accurate only to about
+  the shift, and a step or two of iterative refinement against the unshifted
+  matrix restores full accuracy. `test_solve_core`'s `DenseConstraints` does
+  all three.
+- **Merit.** The line search runs on φ = E + ν ‖C‖₁ with ν = max over the
+  iterations so far of 2 ‖λ‖∞, and slope gᵀp − ν ‖C‖₁.
+- **Convergence** is judged at the top of each iteration, after the step is
+  solved: test 2 on φ against the first φ, test 3 on max(stationarity, ‖C‖∞)
+  against its first value, test 4 on the last accepted step's decrease of φ.
+
+### The report
+
+`SolveReport`: the outcome and `converged_by` (`Direct`, `EnergyFloor`,
+`Gradient`, `SmallDecrease`), the index of the strategy that ended the solve,
+totals of iterations and evaluations (the first evaluation included), the first
+and final energy and residual, the final constraint violation, and wall time.
+`ProblemError` if prepare failed, and `nonfinite` (kind and row) if the first
+iterate wasn't finite.
+
+Each `StrategyReport` holds the strategy's budget, outcome, iterations,
+evaluations, factorizations, backtracks, first steps cut by `max_step`, stalls,
+non-finite trials, whether its last iteration decreased the energy, its energy
+trace (the start, then after each iteration; the merit with a constraint set),
+its final residual (‖g‖∞, or the KKT residual), violation and damping, the last
+linear-solver status, the kind and row of a non-finite value, the most guard rows
+seen invalid, and its wall time. Time is reported only; it never changes a
+decision.
+
+### Strict and Relaxed
+
+- **Strict only.** `SolveOptions::determinism` is `Strict`; `Relaxed` (UberTopo's
+  plan P1: Eigen's vectorized factorization, free chunking, time budgets) isn't
+  built, and asking for it is `InvalidInput`.
+- **Room for it.** A Relaxed backend is another `LinearSolver` (the option takes
+  a caller's), and a time budget would be a field the strict path refuses.
+- **Not built either:** preconditioned CG (UberTopo's measurements rule it out for
+  large charts; plan §8.3).
+
+### Determinism of the core
+
+- Every result — the pattern, the assembled H and g, energies, steps, the
+  iterates, every report counter and trace — is bit-identical at any thread
+  count, by the gather and fixed-chunk rules above. Strategies run their scalar
+  logic on the calling thread.
+- **Golden.** `test_solve_assembly` hashes a spring grid's pattern and assembly
+  and its Newton, L-BFGS, gradient-descent and local/global trails, at the
+  default chunk and at chunk 61, at 1, 2 and 8 bands, against a pinned digest.
+  clang-cl, gcc 14, clang and clang `-march=x86-64-v3` (FMA available) produce
+  it. Change it only deliberately, in the commit that needs it.
+
 ## Tests
 
 - `test_solve_ldlt`:
@@ -215,3 +479,27 @@ so both see the same machine load.
   triangles; backward error, agreement with Eigen, and fill at most 1.05× Eigen's.
 - `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles, and
   `--fill` reports only the fill against Eigen's AMD.
+- `test_solve_core` (kinds in `tests/solve_test_kinds.h`):
+  - known minima: a quadratic (direct, Newton, L-BFGS, gradient descent), the
+    Rosenbrock function (Gauss–Newton, L-BFGS), a spring chain (Newton on the
+    projected Hessian; local/global on ARAP's form, factored once), a fixed-variable
+    problem, a linear-equality problem (with a fixed scalar on the right), and a
+    problem whose minimum energy is 0 (converged by the floor, in one step);
+  - each escalation trigger: a non-finite Hessian (Newton → L-BFGS), a failed
+    factorization (a singular Laplacian, direct → L-BFGS; an indefinite Hessian,
+    recovered by damping or, without it, escalated), stalled energy (a flat
+    energy), a stalled line search (a gradient of the wrong sign: every strategy
+    stalls, none converges), and budgets (iterations and evaluations);
+  - `max_step`: a soft pin pulling a triangle across its base never flips it, at
+    an iterate or at a trial, under Newton, L-BFGS and gradient descent;
+  - SQP: angle sums (ABF's shape) against the closed form, with the constraints
+    doubled (a singular reduced matrix, regularized), and exact (no iteration);
+    the closest point of a circle (a curved constraint);
+  - the helpers (`smallest_positive_root`, `eigen_sym2`, `project_psd`), refused
+    problems and options.
+- `test_solve_assembly`: the reduced H and g against a dense TᵀHT and Tᵀg on 60
+  random problems with fixed and eliminated scalars and repeated blocks; and the
+  determinism golden above.
+- `test_solve_core_large` (label `long`): Newton on a 100 × 100 spring grid
+  (2·10⁴ unknowns) and local/global on a 70 × 70 one, to convergence, with the
+  same bits at 1, 2 and 8 threads.

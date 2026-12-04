@@ -13,6 +13,7 @@ any thread count.
 | `util/rng.h` | `litestl::rng` | `philox4x32`, `Stream` |
 | `util/task.h` | `litestl::task` | `parallel_for_chunks`, `parallel_reduce`, `parallel_exclusive_scan`, `ScopedBandCount` |
 | `util/sort.h` | `litestl::util` | `sort_unique_keys`, `stable_sort`, `group_by_key` |
+| `solve/ldlt.h` | `litestl::solve` | `Ldlt`, `amd_order`: sparse SPD factorization ([solve.md](solve.md)) |
 
 ## Wide integers (`math/wideint.h`)
 

@@ -19,4 +19,5 @@ based on C++ concepts.
 - [Binding](documentation/binding.md)
 - [Attribute columns](documentation/attributes.md): paged copy-on-write columns, groups, mixing, canonical hashing/serialization
 - [Numerics and determinism](documentation/numerics.md): wide integers, robust predicates, hash128, counter-based RNG, deterministic reduction
+- [Sparse solvers](documentation/solve.md): AMD ordering and a deterministic simplicial LDLᵀ for sparse SPD matrices
 

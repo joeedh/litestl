@@ -106,6 +106,8 @@ test_long(test_attr_pool_model.cc attr)
 test(test_attr_pool_threads.cc attr)
 test(test_attr_pool_digest.cc attr)
 test(test_attr_write_guard.cc attr)
+test(test_solve_ldlt.cc solve)
+test_long(test_solve_ldlt_large.cc solve)
 # Compile-fail tests: each snippet must be rejected by the compiler with the
 # expected diagnostic (attr schemas hoist attribute shape errors to compile
 # time). The control snippet must compile, proving the include setup.
@@ -203,3 +205,6 @@ target_include_directories(bench_attr PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(bench_attr_pool bench_attr_pool.cc)
 target_link_libraries(bench_attr_pool PUBLIC attr util math platform)
 target_include_directories(bench_attr_pool PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+add_executable(bench_ldlt bench_ldlt.cc)
+target_link_libraries(bench_ldlt PUBLIC solve util math platform)
+target_include_directories(bench_ldlt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -2,7 +2,9 @@
  * cotangent-Laplacian systems of grid meshes (tests/solve_test_matrices.h).
  * Not a ctest; run a Release build by hand, single-threaded.
  *
- *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5]
+ *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5] [--fill]
+ *
+ * --fill prints only nnz(L) under our AMD and Eigen's (no factorization).
  *
  * Per matrix it reports analysis (ordering + symbolic), factorization and solve
  * times and the factor's nonzeros for:
@@ -234,12 +236,37 @@ void bench(const char *kind, int64_t tris, int reps)
   }
 }
 
+/* Fill only: nnz(L) under our AMD and under Eigen's, from the symbolic
+ * analysis alone (no factorization), for a range of sizes. */
+void fill_only(int64_t tris)
+{
+  const int32_t side = test::grid_side_for(tris);
+  const test::GridMesh g = test::make_grid(side, side, 0.3, 0.5, 2026);
+  for (int kind = 0; kind < 2; kind++) {
+    const test::System sys = kind == 0 ? test::lscm_system(g) : test::laplacian_system(g);
+    const test::EigenSparse ea = test::to_eigen(sys.a);
+    const util::Vector<int32_t> eperm = test::eigen_amd_perm(ea);
+    solve::Ldlt ours, theirs;
+    ours.analyze(sys.a.view());
+    theirs.analyze(sys.a.view(), {eperm.data(), eperm.size()});
+    printf("%-9s %8d tris  n %8d  nnz(L) ours %11" PRId64 "  Eigen's AMD %11" PRId64 "  ratio %.4f\n",
+           kind == 0 ? "lscm" : "laplacian",
+           g.ntris(),
+           sys.a.n,
+           ours.nnz_l(),
+           theirs.nnz_l(),
+           double(ours.nnz_l()) / double(theirs.nnz_l()));
+    fflush(stdout);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
   int reps = 3;
   bool xl = false;
+  bool fill = false;
   util::Vector<int64_t> sizes;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--xl") == 0) {
@@ -247,6 +274,9 @@ int main(int argc, char **argv)
     }
     else if (strcmp(argv[i], "--reps") == 0 && i + 1 < argc) {
       reps = atoi(argv[++i]);
+    }
+    else if (strcmp(argv[i], "--fill") == 0) {
+      fill = true;
     }
     else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
       for (const char *s = argv[++i]; *s;) {
@@ -262,6 +292,12 @@ int main(int argc, char **argv)
     if (xl) {
       sizes.append(1000000);
     }
+  }
+  if (fill) {
+    for (int64_t t : sizes) {
+      fill_only(t);
+    }
+    return 0;
   }
   for (int64_t t : sizes) {
     const int r = t >= 1000000 ? 1 : reps;

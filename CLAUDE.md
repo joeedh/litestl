@@ -32,8 +32,9 @@ litestl/
   io/            serialization (binfile, serial), bytes.h (header-only byte stream),
                  png.h (header-only 8-bit PNG writer, stored deflate, no zlib)
   attr/          paged copy-on-write attribute columns and groups (target `attr`)
-  solve/         sparse SPD solvers: CSR views, AMD ordering, simplicial LDLᵀ
-                 (target `solve`; deterministic, serial, strict FP flags)
+  solve/         sparse SPD solvers: CSR views, AMD ordering, simplicial LDLᵀ;
+                 the solver core (term kinds, deterministic assembly, strategies)
+                 (target `solve`; deterministic, strict FP flags)
   tests/         GTest-flavored native tests, driven by DTL
     bindings/        binding fixture + WASM/N-API conformance suite (js/)
   extern/        vendored eigen (headers only)
@@ -165,7 +166,9 @@ C++ reflection / type-description layer; see
   oracle.
 - Sparse solvers (`solve/`): `test_solve_ldlt` checks against Eigen's
   `SimplicialLDLT` (the oracle; Eigen never enters `solve/` itself) and pins a
-  factor digest; `bench_ldlt` (not a ctest) compares speed and fill. See
+  factor digest; `bench_ldlt` (not a ctest) compares speed and fill. The solver
+  core's tests are `test_solve_core` and `test_solve_assembly` (which pins the
+  core's digest), with kinds in `tests/solve_test_kinds.h`. See
   `documentation/solve.md`.
 - Attribute columns: see `documentation/attributes.md` for the copy-on-write,
   reference-invalidation and threading rules. `test_attr_model` is the

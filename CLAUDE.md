@@ -32,11 +32,13 @@ litestl/
   io/            serialization (binfile, serial), bytes.h (header-only byte stream),
                  png.h (header-only 8-bit PNG writer, stored deflate, no zlib)
   attr/          paged copy-on-write attribute columns and groups (target `attr`)
+  solve/         sparse SPD solvers: CSR views, AMD ordering, simplicial LDLᵀ
+                 (target `solve`; deterministic, serial, strict FP flags)
   tests/         GTest-flavored native tests, driven by DTL
     bindings/        binding fixture + WASM/N-API conformance suite (js/)
   extern/        vendored eigen (headers only)
   build_files/   shared cmake/macros + WASM helpers
-  documentation/ binding.md, containers.md, numerics.md, attributes.md
+  documentation/ binding.md, containers.md, numerics.md, attributes.md, solve.md
 ```
 
 The library is built as part of Sculptcore (`source/litestl/` of that
@@ -161,6 +163,10 @@ C++ reflection / type-description layer; see
   owners pass every ref holder as a root to `collect`/`canonicalize` (see
   `documentation/attributes.md`, "Value pools"). `test_attr_pool_model` is the
   oracle.
+- Sparse solvers (`solve/`): `test_solve_ldlt` checks against Eigen's
+  `SimplicialLDLT` (the oracle; Eigen never enters `solve/` itself) and pins a
+  factor digest; `bench_ldlt` (not a ctest) compares speed and fill. See
+  `documentation/solve.md`.
 - Attribute columns: see `documentation/attributes.md` for the copy-on-write,
   reference-invalidation and threading rules. `test_attr_model` is the
   model-based oracle; extend it when adding column behaviour.

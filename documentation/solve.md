@@ -1,7 +1,8 @@
-# Sparse symmetric solvers (`solve/`)
+# Sparse solvers (`solve/`)
 
-The `solve` target factors sparse symmetric positive definite (SPD) matrices, and
-on top of that runs a generic nonlinear solver core: energies built from term
+The `solve` target factors sparse symmetric positive definite (SPD) matrices,
+solves nonsymmetric ones by preconditioned GMRES, and on top of the
+factorization runs a generic nonlinear solver core: energies built from term
 kinds, minimized by a ladder of strategies. It is deterministic: for the same
 input it gives the same bits on any machine and any thread count. That is the
 strict mode of UberTopo's UV solvers; Eigen's sparse solvers are vectorized and
@@ -10,9 +11,10 @@ benchmark baseline.
 
 | Header | What |
 |---|---|
-| `solve/csr.h` | `CsrView` (a CSR matrix that doesn't own its arrays), `check_pattern`, `multiply`, `norm_inf` |
+| `solve/csr.h` | `CsrView` (a symmetric CSR matrix that doesn't own its arrays), `GeneralCsrView` (a nonsymmetric one), `check_pattern`, `multiply`, `norm_inf` |
 | `solve/amd.h` | `amd_order`: the approximate minimum degree fill-reducing ordering |
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
+| `solve/gmres.h` | `gmres`: restarted, right-preconditioned GMRES for nonsymmetric systems; `Preconditioner`, `LdltPreconditioner` |
 | `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
 | `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d`; `smallest_positive_root`, `eigen_sym2`, `project_psd` |
 | `solve/pattern.h` | `Pattern`: the reduced Hessian's sparsity and the fixed gather lists |
@@ -21,7 +23,8 @@ benchmark baseline.
 | `solve/linear_solver.h` | `LinearSolver`, the interface strategies factor through, and `LdltSolver` |
 | `solve/strategy.h` | `Solver`, `SolveOptions`, `StrategyKind`, `Budget`, `SolveReport` |
 
-The solver core's sections start at [The solver core](#the-solver-core).
+GMRES is in [GMRES: nonsymmetric systems](#gmres-nonsymmetric-systems). The
+solver core's sections start at [The solver core](#the-solver-core).
 
 ## Input: `CsrView`
 
@@ -205,6 +208,88 @@ so both see the same machine load.
   Eigen's. Neither is usable there: a simplicial factorization takes 70–95 s
   for LSCM. That is UberTopo's OI-UV-10 (a nested-dissection ordering with a
   supernodal or vertex-blocked factorization, W9b).
+
+## GMRES: nonsymmetric systems
+
+```cpp
+solve::GeneralCsrView a{n, row_ptr, cols, vals};    // every entry, rows in any order
+solve::Ldlt ldlt;
+ldlt.compute(sym);                                  // e.g. the symmetrized system
+solve::LdltPreconditioner m(ldlt);
+solve::GmresOptions opt;                            // tol_rel 2⁻³², 200 iterations, restart 16
+solve::GmresResult r = solve::gmres(a, b, x, opt, &m);  // x: the start and the result
+```
+
+It came from UberTopo's Tutte embedding: with mean-value weights w_ij ≠ w_ji, so
+the system isn't symmetric and LDLᵀ can't solve it. It is general-purpose.
+
+- **Input.** `GeneralCsrView` stores every entry, with no symmetry. A row's
+  columns may be in any order, and a repeated column is summed. It is a separate
+  type from `CsrView`, so a nonsymmetric matrix can't reach the factorization.
+  `check_pattern` checks only the row pointers and the column range.
+- **Algorithm.** Restarted GMRES(m) (Saad and Schultz 1986), preconditioned on
+  the right: it solves A M⁻¹ u = b and returns x = M⁻¹ u, so the residual it
+  minimizes is the true one, b − A x.
+  - Arnoldi with modified Gram–Schmidt, and Givens rotations on the Hessenberg
+    matrix.
+  - The basis takes (restart + 1) · n doubles. `restart` below 1 is taken as 1.
+  - `max_iterations` counts inner iterations (one preconditioner apply and one
+    product each) over all restarts. It may cut a restart short.
+  - The start x is the caller's. Starting from the preconditioner's solution
+    M⁻¹ b costs nothing when M = A: the solve then takes no iterations.
+- **The stopping rule.** It uses the true residual r = b − A x, computed at the
+  start and after every restart. The solve has converged when either test passes:
+  - ‖r‖₂ ≤ `tol_rel` · ‖b‖₂;
+  - the componentwise (Oettli–Prager) backward error is at most `tol_rel`:
+    ω = maxᵢ |rᵢ| / ((|A| |x|)ᵢ + |bᵢ|). A row with a zero denominator counts 0
+    when rᵢ = 0, and ∞ otherwise.
+- **Why the second test.** Where rows differ in scale by orders of magnitude,
+  the relative residual has a rounding floor near ε ‖|A| |x|‖ / ‖b‖, which can
+  sit above any fixed tolerance. UberTopo's G6 chart has very short edges, and so
+  huge mean-value weights. Its relative residual stalled at 4·10⁻⁹, while ω
+  reached 3·10⁻¹². A normwise backward error, ‖r‖ / (‖A‖ ‖x‖ + ‖b‖), is no
+  substitute: the large rows dominate ‖A‖, so it stops while the small rows are
+  still unsolved (it stopped G6 at a relative residual of 10⁻³).
+- **Inside a restart** the Arnoldi estimate of ‖r‖ is driven to 2⁻⁸ ·
+  `tol_rel` · ‖b‖₂, or until the Krylov space stops growing (a breakdown). On an
+  ill-conditioned system the estimate drifts from the true residual. Stopping a
+  restart when the estimate meets the tolerance itself ends restarts early, and
+  they make no progress. The factor 2⁻⁸ is fixed, not an option.
+- **Stagnation.** A restart that doesn't lower ‖r‖₂ ends the solve: Converged if
+  a test passes there, otherwise Stagnated. Either way x keeps that restart's
+  correction.
+- **b = 0** gives x = 0, Converged, in no iterations.
+
+| `GmresStatus` | When | x |
+|---|---|---|
+| `Converged` | either test passed | the solution |
+| `IterationLimit` | `max_iterations` ran out; `decreasing` says whether the last restart still lowered ‖r‖₂ | the last iterate |
+| `Stagnated` | a restart didn't lower ‖r‖₂, and neither test passed | the last iterate |
+| `PreconditionerFailed` | `apply` returned anything but Ok (`preconditioner_status`) | the last iterate |
+| `NotFinite` | a value of A, b or the start isn't finite; or a correction or residual isn't | unchanged, or the last finite iterate |
+| `InvalidInput` | a bad pattern, `b` or `x` not n long, `tol_rel` negative or NaN | unchanged |
+
+- **The result** also has `iterations`, `restarts` (cycles begun), and the
+  relative residual and ω at the returned x. They are NaN when the input was
+  refused. A caller may accept a solve that ran out of iterations while still
+  decreasing; UberTopo's Tutte does.
+- **Preconditioners.** `Preconditioner::apply(v, z)` computes z = M⁻¹ v. A
+  null preconditioner is the identity. `LdltPreconditioner` wraps a factored
+  `Ldlt` without owning it. For a matrix whose symmetrized part
+  (A + Aᵀ) / 2 is SPD, as a Laplacian with nonsymmetric weights is, the LDLᵀ of
+  that part is a good preconditioner: on a 22 × 22 grid of such weights it
+  takes 18 iterations instead of 390.
+- **Determinism.** As for `Ldlt`: serial, a fixed order of operations, and only
+  + − × ÷ and sqrt. A row's products are summed in storage order, so the bits
+  depend on that order. `test_solve_gmres` pins a digest.
+- **Not a `LinearSolver`.** That interface is the strategies' factor-then-solve
+  contract on SPD Hessians: `analyze` and `factorize` take a symmetric
+  `CsrView`, `factorize` takes the damping shift, and `solve` is exact up to
+  rounding. GMRES has no symbolic or numeric phase, it can't take a symmetric
+  view, and its result is approximate, with a status and counts that the
+  interface has nowhere to report. No strategy produces a nonsymmetric system.
+  So GMRES is a standalone function, and it uses an `Ldlt` through the
+  `Preconditioner` interface instead.
 
 ## The solver core
 
@@ -455,7 +540,7 @@ decision.
 - **Room for it.** A Relaxed backend is another `LinearSolver` (the option takes
   a caller's), and a time budget would be a field the strict path refuses.
 - **Not built either:** preconditioned CG (UberTopo's measurements rule it out for
-  large charts; plan §8.3).
+  large charts; plan §8.3). GMRES (above) is a standalone solver, not a strategy.
 
 ### Determinism of the core
 
@@ -490,6 +575,24 @@ decision.
   triangles; backward error, agreement with Eigen, and fill at most 1.05× Eigen's.
 - `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles, and
   `--fill` reports only the fill against Eigen's AMD.
+- `test_solve_gmres`:
+  - a known solution of random nonsymmetric matrices, with each diagonal at a
+    random position in its row (n = 1, 7, 300), to 2⁻⁴⁵;
+  - one restart cycle against several (restart n: 72 iterations in one cycle;
+    restart 8: 152 in 19), restart 0 taken as 1, and the iteration cap;
+  - preconditioned against unpreconditioned on a Tutte-like grid (18 iterations
+    against 390). A symmetric system preconditioned by its own factor takes one
+    iteration from 0, and none from M⁻¹ b;
+  - G6's lesson: a grid whose central block has weights 10¹⁰ times the rest
+    converges by ω (4.6·10⁻¹³) while ‖r‖ / ‖b‖ is 2·10⁻⁶. With a tolerance of
+    2⁻⁷⁰ the relative residual stagnates at 1.6·10⁻⁶;
+  - b = 0, and the empty system;
+  - a preconditioner that fails on its first apply, inside a restart, on a
+    restart's correction, and in the second restart; and an unfactored `Ldlt`;
+  - refused input (sizes, columns, row pointers, the tolerance), non-finite A, b
+    and start, and a NaN made inside the solve. x is left finite every time;
+  - the reported ω against an independent computation, and a determinism
+    golden.
 - `test_solve_core` (kinds in `tests/solve_test_kinds.h`):
   - known minima: a quadratic (direct, Newton, L-BFGS, gradient descent), the
     Rosenbrock function (Gauss–Newton, L-BFGS), a spring chain (Newton on the

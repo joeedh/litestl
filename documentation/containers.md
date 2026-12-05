@@ -106,6 +106,11 @@ vec.sort([](const T &a, const T &b) -> int32_t {
   moved-from state.
 - Iterators hold a pointer back to the vector — don't persist them across
   reallocations (append/resize that grows capacity).
+- `append` and `prepend` (both overloads) accept an element of the same
+  vector, as `std::vector` does: `v.append(v[i])` and `v.prepend(v[i])` are
+  safe even when they reallocate. `concat` accepts the vector itself or a
+  span of its own elements. Moving from an element (`v.append(std::move(v[i]))`)
+  leaves `v[i]` moved-from.
 
 ---
 
@@ -165,6 +170,10 @@ Map<int, string> n{{1, "a"}, {2, "b"}};
 | `size()` | Current entry count. |
 
 Iteration order is table order — don't rely on insertion order.
+
+Keys and values passed to the inserting methods may refer into the same map,
+as in `m[m.lookup(i)]` or `m.add(k, m.lookup(j))`: an insert that rehashes copies
+such arguments before it releases the table. `Set::add` does the same.
 
 ---
 

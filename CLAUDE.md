@@ -167,7 +167,8 @@ C++ reflection / type-description layer; see
 - Sparse solvers (`solve/`): `test_solve_ldlt` checks against Eigen's
   `SimplicialLDLT` (the oracle; Eigen never enters `solve/` itself) and pins a
   factor digest; `bench_ldlt` (not a ctest) compares speed and fill. The solver
-  core's tests are `test_solve_core` and `test_solve_assembly` (which pins the
+  core's tests are `test_solve_core`, `test_solve_guard` (FlipGuard2d's margins)
+  and `test_solve_assembly` (which pins the
   core's digest), with kinds in `tests/solve_test_kinds.h`. GMRES's are in
   `test_solve_gmres` (which pins its digest). See `documentation/solve.md`.
 - Attribute columns: see `documentation/attributes.md` for the copy-on-write,

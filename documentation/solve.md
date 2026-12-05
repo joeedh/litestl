@@ -16,7 +16,7 @@ benchmark baseline.
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
 | `solve/gmres.h` | `gmres`: restarted, right-preconditioned GMRES for nonsymmetric systems; `Preconditioner`, `LdltPreconditioner` |
 | `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
-| `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d`; `smallest_positive_root`, `eigen_sym2`, `project_psd` |
+| `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d` (with per-row margins); `smallest_positive_root`, `eigen_sym2`, `project_psd` |
 | `solve/pattern.h` | `Pattern`: the reduced Hessian's sparsity and the fixed gather lists |
 | `solve/assemble.h` | `Assembler`: deterministic energies, gradients, Hessians and step limits; `dot`, `max_abs` |
 | `solve/line_search.h` | `armijo_backtrack` |
@@ -370,9 +370,29 @@ solve::SolveReport r = solver.solve(x, opt);   // x: every scalar, in and out
 - **Step limits.** `max_step(x, dx)` is the largest t keeping every row valid.
   `smallest_positive_root(a, b, c)` is the smallest t > 0 of a t² + b t + c, for
   a quantity c > 0 now, in the cancellation-free form. `FlipGuard2d` is the
-  ready-made guard: rows of three 2-D blocks, valid while orientation ·
+  ready-made guard: rows of three 2-D blocks, valid while det = orientation ·
   det[p1 − p0, p2 − p0] > 0. A row that is invalid already sets no limit and is
   counted (`StepLimit::invalid`): a guard keeps a map valid, it can't repair one.
+- **Flip guard margins.** Each `FlipGuard2d` row has a margin m ≥ 0, in units of
+  det: 0 by default, set by `add(a, b, c, m)` or `set_margin(row, m)`.
+  - A row with det > m is limited by the smallest positive root of det − m.
+  - A row at its margin (0 < det ≤ m) gets the limit 0 for a step that shrinks
+    det (b < 0, or b = 0 and a < 0, for det(t) = a t² + b t + det), and det's
+    own root for one that grows it.
+  - Only det ≤ 0 is invalid.
+  - Why: under an energy with no barrier at zero area (ARAP, say) that keeps
+    pulling a triangle toward a flip, every line search goes
+    `first_step_of_max_step` of the way to the root, so det shrinks
+    geometrically until it rounds to 0. A margin-0 guard then counts the row
+    invalid, lifts its limit, and the next step crosses. A margin far above the
+    rounding of det (about 2⁻⁵² |e1| |e2|) prevents that, and the blocking rule
+    covers the approach to the margin itself. UberTopo's UV solves use 2⁻²⁰
+    times each triangle's rest 2A.
+  - `cap_margins(x)` lowers a row's margin to half its det at x wherever
+    0 < det ≤ m, so every row valid at a solve's start begins above its margin.
+    `det(row, x)` is a row's oriented det at the full vector x.
+  - With every margin 0 the band 0 < det ≤ m is empty, and the limits are bit
+    for bit those of the plain guard (`test_solve_guard` checks it).
 - **FP flags are PUBLIC.** Kinds' row code is compiled in the consumer's
   translation units, so `solve` passes `-ffp-contract=off -fno-fast-math` (and
   the MSVC-driver equivalents) to its consumers, and `terms.h` refuses
@@ -611,6 +631,19 @@ decision.
     the closest point of a circle (a curved constraint);
   - the helpers (`smallest_positive_root`, `eigen_sym2`, `project_psd`), refused
     problems and options.
+- `test_solve_guard`: `FlipGuard2d`'s margins.
+  - With every margin 0, the limits and invalid counts are bit for bit those of
+    the plain guard (a copy kept in the test), on random rows in both
+    orientations.
+  - A row's limit is the smallest positive root of det − m, checked exactly
+    (BigInt): no root before the line search's first trial, and accurate to
+    2⁻³⁰.
+  - At the margin, shrinking steps are blocked and growing ones allowed;
+    `cap_margins` and `det`.
+  - The rounding floor: a soft pin pulls a triangle whose base sits at y = 1
+    toward a flip, so det = y − 1 shrinks until it rounds to 0. With no margin
+    the guard lifts its limit and the triangle crosses; with a margin of 2⁻²⁰,
+    no point the solver evaluates has det ≤ 0.
 - `test_solve_assembly`: the reduced H and g against a dense TᵀHT and Tᵀg on 60
   random problems with fixed and eliminated scalars and repeated blocks; and the
   determinism golden above.

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -702,26 +703,38 @@ public:
     return size_ == 0;
   }
 
+  /* append and prepend accept a reference to an element of this vector, as
+   * std::vector does: v.append(v[0]) is safe even when it reallocates. */
   void append(const T &value)
   {
-    new (static_cast<void *>(&append_intern())) T(value);
+    if (size_ < capacity_) {
+      new (static_cast<void *>(data_ + size_)) T(value);
+      size_++;
+    } else {
+      grow_insert(size_, value);
+    }
   }
 
   void append(T &&value)
   {
-    new (static_cast<void *>(&append_intern())) T(std::forward<T &&>(value));
+    if (size_ < capacity_) {
+      new (static_cast<void *>(data_ + size_)) T(std::move(value));
+      size_++;
+    } else {
+      grow_insert(size_, std::move(value));
+    }
   }
 
   /** Inserts @p value at the front, shifting all existing elements right. O(n). */
   void prepend(const T &value)
   {
-    new (static_cast<void *>(&prepend_intern())) T(value);
+    prepend_intern(value);
   }
 
   /** Inserts @p value at the front, shifting all existing elements right. O(n). */
   void prepend(T &&value)
   {
-    new (static_cast<void *>(&prepend_intern())) T(std::forward<T &&>(value));
+    prepend_intern(std::move(value));
   }
 
   /** Pre-allocates memory for at least @p size elements without changing the current
@@ -849,42 +862,26 @@ public:
     return result;
   }
 
+  /* concat accepts this vector, or a span of its own elements. */
   Vector &concat(const Vector &other)
   {
-    for (int i = 0; i < other.size(); i++) {
-      append(other[i]);
-    }
-    return *this;
+    return concat_intern<false>(other.data_, other.size_);
   }
   Vector &concat(Vector &&other)
   {
-    // XXX TODO: test move semantics work properly here
-    for (int i = 0; i < other.size(); i++) {
-      append(std::forward<T>(other[i]));
-    }
-    return *this;
+    return concat_intern<true>(other.data_, other.size_);
   }
   Vector &concat(std::span<T> other)
   {
-    for (int i = 0; i < other.size(); i++) {
-      append(other[i]);
-    }
-    return *this;
+    return concat_intern<false>(other.data(), other.size());
   }
   Vector &concat(std::span<const T> other)
   {
-    for (int i = 0; i < other.size(); i++) {
-      append(other[i]);
-    }
-    return *this;
+    return concat_intern<false>(other.data(), other.size());
   }
   Vector &concat(std::span<T> &&other)
   {
-    // XXX TODO: test move semantics work properly here
-    for (int i = 0; i < other.size(); i++) {
-      append(std::move(other[i]));
-    }
-    return *this;
+    return concat_intern<true>(other.data(), other.size());
   }
 
   Vector filter(const std::function<bool(const T &)> &func)
@@ -913,21 +910,85 @@ private:
     }
   }
 
-  T &prepend_intern()
+  /** True when @p p points at one of the live elements. */
+  bool points_into(const T *p) const
   {
-    ensure_size(size_ + 1);
+    return uintptr_t(p) - uintptr_t(data_) < size_ * sizeof(T);
+  }
+
+  template <typename Arg> void prepend_intern(Arg &&value)
+  {
+    if (size_ >= capacity_) {
+      grow_insert(0, std::forward<Arg>(value));
+      return;
+    }
+    if (size_ == 0) {
+      new (static_cast<void *>(data_)) T(std::forward<Arg>(value));
+      size_ = 1;
+      return;
+    }
+
+    /* The shift moves an aliased element up one slot; follow it there. */
+    std::remove_reference_t<Arg> *src = std::addressof(value);
+    if (points_into(src)) {
+      src++;
+    }
 
     if constexpr (is_simple<T>()) {
       memmove(
           static_cast<void *>(data_ + 1), static_cast<void *>(data_), sizeof(T) * size_);
+      data_[0] = std::forward<Arg>(*src);
     } else {
-      for (int i = size_; i > 0; i--) {
+      new (static_cast<void *>(data_ + size_)) T(std::move(data_[size_ - 1]));
+      for (size_t i = size_ - 1; i > 0; i--) {
         data_[i] = std::move(data_[i - 1]);
       }
+      data_[0].~T();
+      new (static_cast<void *>(data_)) T(std::forward<Arg>(*src));
     }
 
     size_++;
-    return data_[0];
+  }
+
+  /** Grows the buffer and constructs @p value at @p index, shifting [index, size_)
+   * up one slot. The new element is constructed before the old buffer is released,
+   * so @p value may refer to an element of this vector. */
+  template <typename Arg> void grow_insert(size_t index, Arg &&value)
+  {
+    const size_t new_capacity = grown_capacity(size_ + 1);
+    T *old = data_;
+    T *newdata = static_cast<T *>(
+        static_cast<void *>(alloc::alloc("Vector data", new_capacity * sizeof(T))));
+
+    new (static_cast<void *>(newdata + index)) T(std::forward<Arg>(value));
+    relocate(old, newdata, index);
+    relocate(old + index, newdata + index + 1, size_ - index);
+    release_data(old, size_);
+
+    data_ = newdata;
+    capacity_ = new_capacity;
+    size_++;
+  }
+
+  template <bool move, typename U> Vector &concat_intern(U *src, size_t n)
+  {
+    /* Reserving reallocates, so rebase a span of our own elements first. */
+    if (n && points_into(src)) {
+      const size_t offset = size_t(src - data_);
+      ensure_size(size_ + n);
+      src = data_ + offset;
+    } else {
+      ensure_size(size_ + n);
+    }
+
+    for (size_t i = 0; i < n; i++) {
+      if constexpr (move) {
+        append(std::move(src[i]));
+      } else {
+        append(src[i]);
+      }
+    }
+    return *this;
   }
 
   T &append_intern()
@@ -943,9 +1004,14 @@ private:
       return;
     }
 
+    grow_to(grown_capacity(newsize));
+  }
+
+  static size_t grown_capacity(size_t newsize)
+  {
     size_t new_capacity = (newsize + 1) << 1;
     new_capacity -= newsize >> 1;
-    grow_to(new_capacity);
+    return new_capacity;
   }
 
   void grow_to(size_t new_capacity)
@@ -955,16 +1021,23 @@ private:
 
     data_ = static_cast<T *>(
         static_cast<void *>(alloc::alloc("Vector data", new_capacity * sizeof(T))));
+    relocate(old, data_, size_);
+    release_data(old, size_);
+  }
 
+  /** Move-constructs @p n elements from @p src into raw storage at @p dst. The
+   * sources stay alive; release_data destroys them. */
+  static void relocate(T *src, T *dst, size_t n)
+  {
     if constexpr (is_simple<T>()) {
-      memcpy(static_cast<void *>(data_), static_cast<void *>(old), sizeof(T) * size_);
+      if (n) {
+        memcpy(static_cast<void *>(dst), static_cast<void *>(src), sizeof(T) * n);
+      }
     } else {
-      for (int i = 0; i < size_; i++) {
-        new (static_cast<void *>(data_ + i)) T(std::move(old[i]));
+      for (size_t i = 0; i < n; i++) {
+        new (static_cast<void *>(dst + i)) T(std::move(src[i]));
       }
     }
-
-    release_data(old, size_);
   }
 
   void release_data(T *old, int size)

@@ -37,24 +37,53 @@ double smallest_positive_root(double a, double b, double c)
   return t;
 }
 
+double FlipGuard2d::det(int32_t row, const double *x) const
+{
+  const int32_t *b = row_blocks(row);
+  const double *p0 = x + size_t(b[0]) * 2, *p1 = x + size_t(b[1]) * 2, *p2 = x + size_t(b[2]) * 2;
+  const double e1x = p1[0] - p0[0], e1y = p1[1] - p0[1];
+  const double e2x = p2[0] - p0[0], e2y = p2[1] - p0[1];
+  return orientation_ * (e1x * e2y - e1y * e2x);
+}
+
+void FlipGuard2d::cap_margins(const double *x)
+{
+  for (int32_t r = 0; r < rows(); r++) {
+    const double d = det(r, x);
+    if (d > 0.0 && !(d > margin_[r])) {
+      margin_[r] = 0.5 * d;
+    }
+  }
+}
+
 double FlipGuard2d::row_max_step(int32_t row,
                                  const double *xs,
                                  const double *dxs,
                                  bool &invalid) const
 {
-  (void)row;
   const double e1x = xs[2] - xs[0], e1y = xs[3] - xs[1];
   const double e2x = xs[4] - xs[0], e2y = xs[5] - xs[1];
   const double f1x = dxs[2] - dxs[0], f1y = dxs[3] - dxs[1];
   const double f2x = dxs[4] - dxs[0], f2y = dxs[5] - dxs[1];
-  const double c = orientation_ * (e1x * e2y - e1y * e2x);
+  const double det = orientation_ * (e1x * e2y - e1y * e2x);
   const double b = orientation_ * ((e1x * f2y - e1y * f2x) + (f1x * e2y - f1y * e2x));
   const double a = orientation_ * (f1x * f2y - f1y * f2x);
-  if (!(c > 0.0)) {
+  if (!(det > 0.0)) {
     invalid = true;
     return std::numeric_limits<double>::infinity();
   }
-  return smallest_positive_root(a, b, c);
+  /* With margin 0, c is det bit for bit. */
+  const double c = det - margin_[row];
+  if (c > 0.0) {
+    return smallest_positive_root(a, b, c);
+  }
+  /* At the margin, within rounding. Counting the row invalid would lift its
+   * limit and let the next step cross 0: block a step that shrinks det, and
+   * let one that grows it go as far as det's own root. */
+  if (b < 0.0 || (b == 0.0 && a < 0.0)) {
+    return 0.0;
+  }
+  return smallest_positive_root(a, b, det);
 }
 
 void eigen_sym2(double a, double b, double d, double &l0, double &l1, double &c, double &s)

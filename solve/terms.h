@@ -580,9 +580,25 @@ double smallest_positive_root(double a, double b, double c);
 
 /**
  * Keeps 2-D triangles from flipping: each row is a triangle (three blocks of
- * dimension 2), valid while orientation · det[p1 − p0, p2 − p0] > 0.
- * det(x + t·dx) is a quadratic in t, and max_step is its smallest positive
- * root. A row that is not valid already sets no limit and is counted invalid.
+ * dimension 2), valid while its det = orientation · det[p1 − p0, p2 − p0] is
+ * above 0. det(x + t·dx) is a quadratic in t, and max_step is the smallest
+ * positive root of det − m, where m >= 0 is the row's margin (0 unless set).
+ *
+ *  - det <= 0: the row is invalid already. It sets no limit and is counted
+ *    (a guard keeps a map valid; it can't repair one).
+ *  - 0 < det <= m, at its margin: a step that shrinks det (b < 0, or b == 0
+ *    and a < 0) gets the limit 0; one that grows det is limited by det's own
+ *    root.
+ *
+ * Why a margin: under an energy with no barrier at zero area (ARAP, say) that
+ * keeps pulling a triangle toward a flip, each line search goes
+ * first_step_of_max_step of the way to the root, so det shrinks geometrically
+ * until it rounds to 0. From then on the row counts as invalid, its limit is
+ * lifted, and the next step crosses. A margin well above the rounding of det
+ * (about 2⁻⁵² |e1| |e2|) keeps it away from 0, and the blocking rule covers
+ * the approach to the margin itself, where det − m rounds to 0 the same way.
+ * With every margin 0 the band 0 < det <= m is empty, and the guard is the
+ * plain one.
  */
 class FlipGuard2d : public GuardKind<FlipGuard2d, 3, 2> {
 public:
@@ -593,15 +609,34 @@ public:
   {
     return "flip_guard_2d";
   }
-  int32_t add(int32_t a, int32_t b, int32_t c)
+  /** Adds a row with margin @p margin >= 0, in units of det. */
+  int32_t add(int32_t a, int32_t b, int32_t c, double margin = 0.0)
   {
     const int32_t blocks[3] = {a, b, c};
+    margin_.append(margin);
     return append_row(blocks, 1.0);
   }
+  double margin(int32_t row) const
+  {
+    return margin_[row];
+  }
+  void set_margin(int32_t row, double m)
+  {
+    margin_[row] = m;
+  }
+  /** Row @p row's det (orientation applied) at @p x, the full vector. */
+  double det(int32_t row, const double *x) const;
+  /**
+   * Lowers each row's margin to half its det at @p x where 0 < det <= margin,
+   * so every row that is valid at x starts above its margin. Call it on a
+   * solve's start.
+   */
+  void cap_margins(const double *x);
   double row_max_step(int32_t row, const double *xs, const double *dxs, bool &invalid) const;
 
 private:
   double orientation_;
+  util::Vector<double> margin_;
 };
 
 /**

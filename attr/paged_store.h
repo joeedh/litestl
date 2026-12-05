@@ -415,11 +415,13 @@ public:
     size_ = n;
   }
 
-  void fill(uint32_t first, uint32_t n, const T &v)
+  void fill(uint32_t first, uint32_t n, const T &value)
   {
     if (n == 0) {
       return;
     }
+    /* value may live in a page this releases, as in col.fill(0, n, col[3]). */
+    const T v = value;
     touch();
     const uint32_t end = first + n;
     uint32_t i = first;

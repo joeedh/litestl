@@ -360,10 +360,91 @@ int test_const_lookup_ptr()
   return retval;
 }
 
+/* Longer than String's inline buffer, so each string owns heap memory. */
+static litestl::util::string heap_string(int i)
+{
+  char buf[96];
+  snprintf(buf, sizeof(buf), "a string long enough to live on the heap, number %d", i);
+  return litestl::util::string(buf);
+}
+
+/* Inserts whose key or value refers into the map itself. Every insert is
+ * checked, so each one that rehashes is covered; the rehash used to release
+ * the table before the arguments were read. */
+static void test_self_reference_insert()
+{
+  using namespace litestl::util;
+  const int n = 2000;
+
+  {
+    Map<int, int> m;
+    m[0] = 1;
+    for (int i = 1; i < n; i++) {
+      /* The key m.lookup(i - 1) == i lives in the table. (Not m[i - 1]: that
+       * would do the rehash itself, before the outer [] sees the key.) */
+      m[m.lookup(i - 1)] = i + 1;
+    }
+    test_assert(m.size() == size_t(n));
+    for (int i = 0; i < n; i++) {
+      test_assert(m.contains(i) && m.lookup(i) == i + 1);
+    }
+  }
+
+  {
+    /* Rehashes happen at multiples of 8 entries; cycling through 5 cases puts
+     * each aliasing method on at least one of them. */
+    Map<int, string> m;
+    Vector<string> expect;
+    for (int i = 0; i < n; i++) {
+      if (i % 5 == 0) {
+        m.add(i, heap_string(i));
+        expect.append(heap_string(i));
+        continue;
+      }
+      if (i % 5 == 2) {
+        m.insert(i, m.lookup(i - 1));
+      } else if (i % 5 == 3) {
+        m.add_overwrite(i, m.lookup(i - 1));
+      } else {
+        m.add(i, m.lookup(i - 1));
+      }
+      string copy = expect[i - 1];
+      expect.append(copy);
+    }
+    test_assert(m.size() == size_t(n));
+    for (int i = 0; i < n; i++) {
+      test_assert(m.lookup(i) == expect[i]);
+    }
+  }
+
+  /* A key read out of the table is already present, so nothing is added. One
+   * map per method, so each method meets every rehash. */
+  for (int method = 0; method < 3; method++) {
+    Map<string, int> m;
+    for (int i = 0; i < n; i++) {
+      m.add(heap_string(i), i);
+      const string &first = *m.keys().begin();
+      const int value = m.lookup(first);
+      if (method == 0) {
+        test_assert(m[first] == value);
+      } else if (method == 1) {
+        int *slot = nullptr;
+        test_assert(!m.add_uninitialized(first, &slot) && *slot == value);
+      } else {
+        auto copy_key = [](const string &k) { return k; };
+        auto make_value = [] { return -1; };
+        test_assert(m.add_callback(first, copy_key, make_value) == value);
+      }
+      test_assert(m.size() == size_t(i + 1));
+    }
+  }
+}
+
 int main()
 {
   using namespace litestl::util;
 
+  test_self_reference_insert();
   test_remove();
   test_const_lookup_ptr();
   test_no_duplicate_keys();

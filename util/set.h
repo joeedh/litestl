@@ -211,6 +211,11 @@ public:
    * if the key already existed. */
   bool add(const Key &key)
   {
+    /* The rehash releases the table; s.add(*s.begin()) must not read it after. */
+    if (insert_rehashes() && in_table(&key)) [[unlikely]] {
+      const Key k(key);
+      return add(k);
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     FindResult fr = find_or_prepare_insert(key, mixed);
@@ -493,10 +498,20 @@ private:
     deleted_++;
   }
 
+  bool insert_rehashes() const
+  {
+    return size_t(used_count_) + size_t(deleted_) >= max_load(table_.size());
+  }
+
+  bool in_table(const void *p) const
+  {
+    return uintptr_t(p) - uintptr_t(table_.data()) < table_.size() * sizeof(Key);
+  }
+
   /** Ensures room for one more insert, rehashing if at the load limit. */
   void reserve_for_insert()
   {
-    if (size_t(used_count_) + size_t(deleted_) >= max_load(table_.size())) {
+    if (insert_rehashes()) {
       size_t cap = table_.size();
       /* Reclaim tombstones in place when live entries are sparse; otherwise the
        * table is genuinely full — grow. */

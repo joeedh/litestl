@@ -148,9 +148,35 @@ int test_pointer_keys()
   return retval;
 }
 
+/* add() of a key read out of the set itself. It is already present, but the
+ * rehash ran before the lookup and used to release the table under it. */
+static void test_self_reference_add()
+{
+  using namespace litestl::util;
+  {
+    Set<int> s;
+    for (int i = 0; i < 2000; i++) {
+      s.add(i);
+      test_assert(!s.add(*s.begin()) && s.size() == size_t(i + 1));
+    }
+  }
+  {
+    Set<string> s;
+    for (int i = 0; i < 1000; i++) {
+      char buf[96];
+      snprintf(
+          buf, sizeof(buf), "a string long enough to live on the heap, number %d", i);
+      s.add(string(buf));
+      test_assert(!s.add(*s.begin()) && s.size() == size_t(i + 1));
+    }
+  }
+}
+
 int main()
 {
   using namespace litestl::util;
+
+  test_self_reference_add();
 
   if (int ret = test_high_load_churn()) {
     return ret;

@@ -379,6 +379,12 @@ public:
    */
   void insert(const Key &key, const Value &value)
   {
+    if (rehash_frees(&key, &value)) [[unlikely]] {
+      const Key k(key);
+      const Value v(value);
+      insert(k, v);
+      return;
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     finalize_insert(prepare_insert(mixed), key, value, hash::swiss::h2(mixed));
@@ -387,6 +393,12 @@ public:
   /** Rvalue overload of insert method above.  Does not check if key already exists.*/
   void insert(Key &&key, Value &&value)
   {
+    if (rehash_frees(&key, &value)) [[unlikely]] {
+      const Key k(key);
+      const Value v(value);
+      insert(k, v);
+      return;
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     finalize_insert(prepare_insert(mixed), key, value, hash::swiss::h2(mixed));
@@ -424,6 +436,10 @@ public:
    */
   Value &operator[](const Key &key)
   {
+    if (rehash_frees(&key)) [[unlikely]] {
+      const Key k(key);
+      return (*this)[k];
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     FindResult fr = find_or_prepare_insert(key, mixed);
@@ -486,6 +502,10 @@ public:
   template <detail::map::KeyCopier<Key> KeyCopyFunc, typename ValueSetFunc>
   Value &add_callback(const Key &key, KeyCopyFunc copy_key, ValueSetFunc set_value)
   {
+    if (rehash_frees(&key)) [[unlikely]] {
+      const Key k(key);
+      return add_callback(k, copy_key, set_value);
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     FindResult fr = find_or_prepare_insert(key, mixed);
@@ -514,6 +534,10 @@ public:
    */
   bool add_uninitialized(const Key &key, Value **value)
   {
+    if (rehash_frees(&key)) [[unlikely]] {
+      const Key k(key);
+      return add_uninitialized(k, value);
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     FindResult fr = find_or_prepare_insert(key, mixed);
@@ -765,6 +789,11 @@ private:
 
   template <bool overwrite> bool add_intern(const Key &key, const Value &value)
   {
+    if (rehash_frees(&key, &value)) [[unlikely]] {
+      const Key k(key);
+      const Value v(value);
+      return add_intern<overwrite>(k, v);
+    }
     reserve_for_insert();
     hash::HashInt mixed = hash::mixHash(hash::hash(key));
     FindResult fr = find_or_prepare_insert(key, mixed);
@@ -825,10 +854,28 @@ private:
     deleted_++;
   }
 
+  bool insert_rehashes() const
+  {
+    return size_t(used_count_) + size_t(deleted_) >= max_load(table_.size());
+  }
+
+  /** True when the next insert rehashes and @p a or @p b points into the table,
+   * which the rehash releases. Inserts copy such arguments first, so
+   * m.add(k, m.lookup(j)) and m[m.lookup(i)] stay valid. */
+  bool rehash_frees(const void *a, const void *b = nullptr) const
+  {
+    if (!insert_rehashes()) {
+      return false;
+    }
+    const uintptr_t base = uintptr_t(table_.data());
+    const uintptr_t bytes = table_.size() * sizeof(Pair);
+    return uintptr_t(a) - base < bytes || (b && uintptr_t(b) - base < bytes);
+  }
+
   /** Ensures room for one more insert, rehashing if at the load limit. */
   void reserve_for_insert()
   {
-    if (size_t(used_count_) + size_t(deleted_) >= max_load(table_.size())) {
+    if (insert_rehashes()) {
       size_t cap = table_.size();
       /* Reclaim tombstones in place when live entries are sparse; otherwise the
        * table is genuinely full — grow. */

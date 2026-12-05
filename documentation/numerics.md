@@ -14,6 +14,7 @@ any thread count.
 | `util/task.h` | `litestl::task` | `parallel_for_chunks`, `parallel_reduce`, `parallel_exclusive_scan`, `ScopedBandCount` |
 | `util/sort.h` | `litestl::util` | `sort_unique_keys`, `stable_sort`, `group_by_key` |
 | `solve/ldlt.h` | `litestl::solve` | `Ldlt`, `amd_order`: sparse SPD factorization ([solve.md](solve.md)) |
+| `solve/gmres.h` | `litestl::solve` | `gmres`: restarted, preconditioned GMRES for nonsymmetric systems ([solve.md](solve.md)) |
 | `solve/strategy.h` | `litestl::solve` | `Solver`: the nonlinear solver core, deterministic at any thread count ([solve.md](solve.md)) |
 
 ## Wide integers (`math/wideint.h`)

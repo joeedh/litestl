@@ -112,6 +112,44 @@ void multiply(const CsrView &a, const double *x, double *y)
   }
 }
 
+PatternError check_pattern(const GeneralCsrView &a)
+{
+  if (a.n < 0) {
+    return PatternError::BadRowPtr;
+  }
+  if (a.n == 0) {
+    return PatternError::None;
+  }
+  if (!a.row_ptr || a.row_ptr[0] != 0) {
+    return PatternError::BadRowPtr;
+  }
+  for (int32_t i = 0; i < a.n; i++) {
+    if (a.row_ptr[i + 1] < a.row_ptr[i]) {
+      return PatternError::BadRowPtr;
+    }
+  }
+  if (a.row_ptr[a.n] > 0 && (!a.cols || !a.vals)) {
+    return PatternError::BadRowPtr;
+  }
+  for (int32_t p = 0; p < a.row_ptr[a.n]; p++) {
+    if (a.cols[p] < 0 || a.cols[p] >= a.n) {
+      return PatternError::ColumnOutOfRange;
+    }
+  }
+  return PatternError::None;
+}
+
+void multiply(const GeneralCsrView &a, const double *x, double *y)
+{
+  for (int32_t i = 0; i < a.n; i++) {
+    double s = 0.0;
+    for (int32_t p = a.row_ptr[i]; p < a.row_ptr[i + 1]; p++) {
+      s += a.vals[p] * x[a.cols[p]];
+    }
+    y[i] = s;
+  }
+}
+
 double norm_inf(const CsrView &a)
 {
   util::Vector<double> rows;

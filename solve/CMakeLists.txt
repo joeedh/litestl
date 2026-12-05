@@ -1,5 +1,6 @@
-# litestl::solve — sparse symmetric orderings and factorizations, and the
-# solver core on top of them (documentation/solve.md).
+# litestl::solve — sparse symmetric orderings and factorizations, GMRES for
+# nonsymmetric systems, and the solver core on top of them
+# (documentation/solve.md).
 #
 # The strict FP flags are PUBLIC. The factorization's arithmetic lives in these
 # .cc files, but the solver core's term kinds are templates (terms.h) whose row
@@ -10,6 +11,7 @@ add_library(solve STATIC
   csr.cc
   amd.cc
   ldlt.cc
+  gmres.cc
   problem.cc
   terms.cc
   pattern.cc
@@ -20,6 +22,7 @@ add_library(solve STATIC
   csr.h
   amd.h
   ldlt.h
+  gmres.h
   problem.h
   terms.h
   pattern.h

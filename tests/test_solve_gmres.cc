@@ -3,6 +3,7 @@
  * preconditioner failures, refused and non-finite input, and a determinism
  * golden. */
 
+#include "../math/detmath.h"
 #include "../solve/gmres.h"
 #include "../util/hash128.h"
 
@@ -125,7 +126,9 @@ Gen random_nonsymmetric(int32_t n, int32_t deg, double dominance, uint64_t seed)
  * right, every interior row Σ_q w_pq (x_p − x_q) = 0 with directed weights
  * w_pq ≠ w_qp, diagonal first. An edge's base weight is exp(spread · u), times
  * hot_scale inside a 5 × 5 block of interior vertices at the centre (G6's
- * very short edges). `sym` is the symmetrized system, weights
+ * very short edges). exp and sin are detmath's: the golden below hashes the
+ * solution, and the platform's libm differs in the last bit between Windows
+ * and glibc. `sym` is the symmetrized system, weights
  * (w_pq + w_qp) / 2: an SPD Laplacian with the boundary fixed. */
 struct GridSystem {
   Gen a;
@@ -162,7 +165,7 @@ GridSystem grid_system(int32_t k, double asym, double spread, double hot_scale, 
       if ((d == 2 && v % k == k - 1) || (d == 3 && q >= nv)) {
         continue;
       }
-      double s = std::exp(spread * rng.unit());
+      double s = math::detmath::exp(spread * rng.unit());
       if (hot(v) && hot(q)) {
         s *= hot_scale;
       }
@@ -172,7 +175,7 @@ GridSystem grid_system(int32_t k, double asym, double spread, double hot_scale, 
   }
   auto g = [&](int32_t v) {
     const double i = double(v / k), j = double(v % k);
-    return std::sin(0.7 * i) + 0.5 * j;
+    return math::detmath::sin(0.7 * i) + 0.5 * j;
   };
   GridSystem s;
   s.a.n = nf;
@@ -527,7 +530,7 @@ void test_refused_and_non_finite()
  * it. */
 void test_determinism_golden()
 {
-  const hash::Hash128 expected = {0x84b4772f8b0126c7ull, 0x8fe03c50498ef5f6ull};
+  const hash::Hash128 expected = {0xc616a405d490ccafull, 0x1f75d277c06d4133ull};
   hash::Hasher128 h(hash::DomainTag::Test);
   auto add = [&](const GmresResult &r, const util::Vector<double> &x) {
     h.i32(int32_t(r.status)).i32(r.iterations).i32(r.restarts);

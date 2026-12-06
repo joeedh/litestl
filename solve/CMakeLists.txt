@@ -14,6 +14,7 @@ add_library(solve STATIC
   ldlt.cc
   supernodal.cc
   supernodal_factor.cc
+  supernodal_kernel.cc
   gmres.cc
   problem.cc
   terms.cc
@@ -27,6 +28,7 @@ add_library(solve STATIC
   nd.h
   ldlt.h
   supernodal.h
+  supernodal_kernel.h
   gmres.h
   problem.h
   terms.h

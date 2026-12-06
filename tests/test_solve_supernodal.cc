@@ -381,6 +381,31 @@ void test_golden()
   test_assert(serial.max_front >= 256);
   test_assert(check_digests(serial, "default"));
 
+  /* Every kernel this build and CPU have, serially and split into small
+   * chunks (the below-panel kernels' short row blocks). */
+  using solve::SupernodalKernel;
+  test_assert(SupernodalLdlt::kernel_for(SupernodalKernel::Auto) ==
+              SupernodalLdlt::kernel_for(SupernodalKernel::Avx2));
+  const char *const kernel_names[] = {"auto", "portable", "sse2", "avx2"};
+  for (const SupernodalKernel k :
+       {SupernodalKernel::Portable, SupernodalKernel::Sse2, SupernodalKernel::Avx2})
+  {
+    if (SupernodalLdlt::kernel_for(k) != k) {
+      printf("  kernel %s: not in this build or CPU\n", kernel_names[int(k)]);
+      continue;
+    }
+    printf("  kernel %s\n", kernel_names[int(k)]);
+    for (const int32_t threads : {1, 2}) {
+      solve::SupernodalOptions o = threads > 1 ? parallel_options(threads) : amd_options();
+      o.max_threads = threads;
+      o.kernel = k;
+      const Digests d = golden_digests(cs, rhs, o);
+      char name[48];
+      snprintf(name, sizeof(name), "kernel %s, %d threads", kernel_names[int(k)], int(threads));
+      test_assert(check_digests(d, name));
+    }
+  }
+
   for (const int32_t threads : {1, 2, 8}) {
     const Digests d = golden_digests(cs, rhs, parallel_options(threads));
     test_assert(d.max_tasks > 8);

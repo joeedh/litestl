@@ -23,7 +23,7 @@ namespace litestl::solve {
 
 enum class Status : uint8_t {
   Ok,
-  /** A pivot with |d| <= pivot_rel * max |diagonal| (LdltInfo::threshold). */
+  /** A pivot with |d| at or below its column's threshold (LdltOptions). */
   Singular,
   /** A pivot d < -threshold: the matrix is not positive definite. */
   Indefinite,
@@ -47,8 +47,14 @@ enum class Ordering : uint8_t {
 };
 
 struct LdltOptions {
-  /** A pivot with |d| <= pivot_rel * max_i |a_ii| is reported Singular. */
+  /** Pivot k is bad when |d_k| <= max(pivot_rel * |a_kk + shift|,
+   * pivot_floor_rel * max_i |a_ii + shift|): Singular, or Indefinite when
+   * d_k < 0 and |d_k| is above that threshold. The per-column term keeps a
+   * healthy small pivot on a matrix whose diagonal spans many orders of
+   * magnitude; the floor covers a zero or missing a_kk and bounds how
+   * ill-conditioned an accepted matrix can be. */
   double pivot_rel = 0x1p-40;
+  double pivot_floor_rel = 0x1p-60;
   Ordering ordering = Ordering::Amd;
   /** Ordering::Auto's threshold, on the entries of A's upper triangle with the
    * diagonal, whichever the storage. Measured with this factorization; see
@@ -67,8 +73,9 @@ struct LdltInfo {
   int32_t pivot = -1;
   int32_t pivot_row = -1;
   double pivot_value = 0.0;
-  /** max_i |a_ii| before the shift, the shift added to each a_ii, and the
-   * pivot threshold pivot_rel * max_i |a_ii + shift|. */
+  /** max_i |a_ii| before the shift, and the shift added to each a_ii.
+   * threshold is the failing column's pivot threshold on a bad pivot, and the
+   * floor pivot_floor_rel * max_i |a_ii + shift| otherwise. */
   double max_diag = 0.0;
   double shift = 0.0;
   double threshold = 0.0;

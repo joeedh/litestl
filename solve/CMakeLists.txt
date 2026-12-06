@@ -12,6 +12,7 @@ add_library(solve STATIC
   amd.cc
   nd.cc
   ldlt.cc
+  supernodal.cc
   gmres.cc
   problem.cc
   terms.cc
@@ -24,6 +25,7 @@ add_library(solve STATIC
   amd.h
   nd.h
   ldlt.h
+  supernodal.h
   gmres.h
   problem.h
   terms.h

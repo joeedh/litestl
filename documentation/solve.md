@@ -15,6 +15,7 @@ benchmark baseline.
 | `solve/amd.h` | `amd_order`: the approximate minimum degree fill-reducing ordering |
 | `solve/nd.h` | `nd_order`: the nested dissection ordering (see `supernodal.md`) |
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
+| `solve/supernodal.h` | `analyze_supernodal`: the supernodal symbolic analysis (see `supernodal.md`) |
 | `solve/gmres.h` | `gmres`: restarted, right-preconditioned GMRES for nonsymmetric systems; `Preconditioner`, `LdltPreconditioner` |
 | `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
 | `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d` (with per-row margins); `smallest_positive_root`, `eigen_sym2`, `project_psd` |
@@ -82,16 +83,27 @@ in an output: `solve` zeroes all of `x` whenever it fails.
 | Status | When | `info()` |
 |---|---|---|
 | `Ok` | | `max_diag`, `shift`, `threshold` |
-| `Singular` | a pivot with \|d\| ≤ `pivot_rel` × max\|a_ii + shift\| | `pivot` (step), `pivot_row` (row of A), `pivot_value` |
+| `Singular` | a pivot with \|d_k\| ≤ its column's threshold (below) | `pivot` (step), `pivot_row` (row of A), `pivot_value`, `threshold` |
 | `Indefinite` | a pivot d < −threshold | as above |
 | `NotFinite` | a NaN or infinite value in A or b, a non-finite pivot, or an overflowing result | the pivot, if one |
 | `InvalidInput` | a bad pattern or permutation, a pattern other than the analyzed one, wrong sizes, a call out of order | `pattern_error` |
 
 - **Factorization stops** at the first bad pivot. `solve` then returns that status
   until the next successful `factorize`.
-- **`pivot_rel`** is an option (`LdltOptions::pivot_rel`, default 2⁻⁴⁰), not a
-  constant. litestl knows nothing of UVs; UberTopo passes `kPivotRel` from its
-  `uv/param/defaults.h`.
+- **The pivot threshold is per column:** pivot k is bad when
+  \|d_k\| ≤ max(`pivot_rel` × \|a_kk + shift\|, `pivot_floor_rel` × max_i \|a_ii + shift\|).
+  - `pivot_rel` (default 2⁻⁴⁰) and `pivot_floor_rel` (default 2⁻⁶⁰) are options
+    (`LdltOptions`), not constants. litestl knows nothing of UVs; UberTopo passes
+    `kPivotRel` from its `uv/param/defaults.h`.
+  - A threshold relative to max\|a_ii\| alone rejected healthy pivots: on a matrix
+    whose diagonal spans 10¹¹ it was 1.64, above a pivot of 1.57 on a row whose
+    a_kk is 8.95. The floor keeps a meaning for a zero or missing a_kk, and bounds
+    how ill-conditioned an accepted matrix can be.
+  - The threshold is never above the older rule's (`pivot_floor_rel` =
+    `pivot_rel`), so a factorization that succeeded under it succeeds with the
+    same bits.
+  - `info().threshold` is the failing column's threshold on a bad pivot, and the
+    floor term otherwise.
 
 ### The regularization hook
 
@@ -601,9 +613,14 @@ decision.
   recorded separator separates its halves; Upper and Full storage give the same
   ordering; `Ldlt` under `NestedDissection` and `Auto`; a determinism golden.
   See `supernodal.md`.
-- `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles, and
+- `test_solve_sn_symbolic`: the supernodal symbolic analysis against `Ldlt`'s
+  column counts and structures, its maps and arena through a reference
+  multifrontal factorization, and a determinism golden. See `supernodal.md`.
+- `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles;
   `--fill` reports the fill and the work Σc² for AMD, ND and Eigen's AMD;
-  `--orderings` times `Ldlt` under AMD and ND (`Auto`'s threshold).
+  `--orderings` times `Ldlt` under AMD and ND (`Auto`'s threshold); `--symbolic`
+  times the supernodal symbolic analysis; `--shuffle SEED` relabels the meshes'
+  vertices at random first.
 - `test_solve_gmres`:
   - a known solution of random nonsymmetric matrices, with each diagonal at a
     random position in its row (n = 1, 7, 300), to 2⁻⁴⁵;

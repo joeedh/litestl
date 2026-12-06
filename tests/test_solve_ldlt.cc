@@ -473,6 +473,101 @@ void test_statuses()
   }
 }
 
+/* The pivot rule is per column (LdltOptions::pivot_rel): a healthy small pivot
+ * on a matrix whose diagonal spans many orders of magnitude is accepted, where
+ * a threshold relative to max_i |a_ii| alone rejected it. pivot_floor_rel =
+ * pivot_rel gives that older rule back. */
+void test_pivot_rule()
+{
+  solve::LdltOptions natural;
+  natural.ordering = solve::Ordering::Natural;
+  solve::LdltOptions old_rule = natural;
+  old_rule.pivot_floor_rel = old_rule.pivot_rel;
+
+  /* Pivots 1.8e12, 4 and 4 − 3.2²/4 = 1.44, below 2⁻⁴⁰ · 1.8e12 ≈ 1.64. */
+  {
+    const double m[] = {1.8e12, 0, 0, 0, 4, 3.2, 0, 3.2, 4};
+    const Csr a = from_dense(3, m);
+    solve::Ldlt ldlt(natural);
+    test_assert(ldlt.compute(a.view()) == Status::Ok);
+    test_assert(ldlt.d()[2] <= 0x1p-40 * 1.8e12);
+    test_assert(ldlt.info().threshold == 0x1p-60 * 1.8e12);
+    const double b[] = {1.8e12, 7.2, 7.2};
+    double x[3];
+    test_assert(ldlt.solve({b, 3}, {x, 3}) == Status::Ok);
+    test_assert(backward_error(a, x, b) <= kBackwardBound);
+
+    solve::Ldlt old(old_rule);
+    test_assert(old.compute(a.view()) == Status::Singular);
+    test_assert(old.info().pivot == 2 && old.info().threshold == 0x1p-40 * 1.8e12);
+  }
+  /* A pinned Laplacian scaled S L S, with S = 2^e and e rising from 0 to 21
+   * across the grid: the diagonal spans over 10¹², and each pivot is S_kk²
+   * times L's. */
+  {
+    const test::Mesh g = test::make_grid(30, 24, 0.3, 0.4, 31);
+    test::System sys = test::laplacian_system(g);
+    const test::Pinned pins = test::pin_vertices(g, {0, g.nx});
+    util::Vector<int32_t> e;
+    e.resize(size_t(sys.a.n));
+    for (int32_t v = 0; v < g.verts(); v++) {
+      if (pins.free_index[v] >= 0) {
+        e[pins.free_index[v]] = (21 * (v % (g.nx + 1))) / g.nx;
+      }
+    }
+    Csr &a = sys.a;
+    double lo = INFINITY, hi = 0.0;
+    for (int32_t i = 0; i < a.n; i++) {
+      for (int32_t p = a.row_ptr[i]; p < a.row_ptr[i + 1]; p++) {
+        a.vals[p] = std::ldexp(a.vals[p], e[i] + e[a.cols[p]]);
+      }
+      const double d = a.vals[a.find(i, i)];
+      lo = d < lo ? d : lo;
+      hi = d > hi ? d : hi;
+    }
+    test_assert(hi / lo > 1e12);
+
+    solve::Ldlt ldlt;
+    test_assert(ldlt.compute(a.view()) == Status::Ok);
+    double min_d = INFINITY;
+    for (double d : ldlt.d()) {
+      min_d = d < min_d ? d : min_d;
+    }
+    test_assert(min_d <= 0x1p-40 * ldlt.info().max_diag);
+    util::Vector<double> b = random_vector(a.n, 32), x;
+    x.resize(b.size());
+    test_assert(ldlt.solve({b.data(), b.size()}, {x.data(), x.size()}) == Status::Ok);
+    test_assert(backward_error(a, x.data(), b.data()) <= kBackwardBound);
+
+    solve::LdltOptions amd_old;
+    amd_old.pivot_floor_rel = amd_old.pivot_rel;
+    solve::Ldlt old(amd_old);
+    test_assert(old.compute(a.view()) == Status::Singular);
+  }
+  /* The per-column term: d_1 = 2⁻⁵², below 2⁻⁴⁰ · a_11 but far above the
+   * floor 2⁻⁶⁰ · max_i |a_ii|. */
+  {
+    const double c = 0x1p-5, a11 = 0x1p-10 + 0x1p-52;
+    const double m[] = {1, c, c, a11};
+    const Csr a = from_dense(2, m);
+    solve::Ldlt ldlt(natural);
+    test_assert(ldlt.compute(a.view()) == Status::Singular);
+    test_assert(ldlt.info().pivot == 1 && ldlt.info().pivot_value == 0x1p-52);
+    test_assert(ldlt.info().threshold == 0x1p-40 * a11);
+  }
+  /* No stored a_kk: the floor alone decides. d_1 = 0 − 1 is Indefinite. */
+  {
+    util::Vector<test::Triplet> t;
+    t.append({0, 0, 1.0});
+    t.append({0, 1, 1.0});
+    t.append({1, 0, 1.0});
+    const Csr a = test::csr_from_triplets(2, t);
+    solve::Ldlt ldlt(natural);
+    test_assert(ldlt.compute(a.view()) == Status::Indefinite);
+    test_assert(ldlt.info().pivot == 1 && ldlt.info().threshold == 0x1p-60);
+  }
+}
+
 void test_multi_rhs()
 {
   const test::System sys = test::laplacian_system(test::make_grid(30, 25, 0.3, 0.4, 31));
@@ -712,6 +807,7 @@ int main()
   test_condition_estimate();
   test_flat_lscm_is_identity();
   test_statuses();
+  test_pivot_rule();
   test_multi_rhs();
   test_refactor();
   test_given_ordering();

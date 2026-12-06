@@ -32,7 +32,8 @@ litestl/
   io/            serialization (binfile, serial), bytes.h (header-only byte stream),
                  png.h (header-only 8-bit PNG writer, stored deflate, no zlib)
   attr/          paged copy-on-write attribute columns and groups (target `attr`)
-  solve/         sparse SPD solvers: CSR views, AMD and nested dissection orderings, simplicial LDLᵀ;
+  solve/         sparse SPD solvers: CSR views, AMD and nested dissection orderings,
+                 simplicial LDLᵀ, the supernodal symbolic analysis;
                  GMRES for nonsymmetric systems; the solver core (term kinds, deterministic assembly, strategies)
                  (target `solve`; deterministic, strict FP flags)
   tests/         GTest-flavored native tests, driven by DTL
@@ -172,8 +173,9 @@ C++ reflection / type-description layer; see
   and `test_solve_assembly` (which pins the
   core's digest), with kinds in `tests/solve_test_kinds.h`. GMRES's are in
   `test_solve_gmres` (which pins its digest). `test_solve_nd` checks `nd_order`'s
-  separators and pins its digest (`documentation/supernodal.md`). See
-  `documentation/solve.md`.
+  separators and pins its digest. `test_solve_sn_symbolic` checks the supernodal
+  symbolic analysis against `Ldlt` and pins its digest
+  (`documentation/supernodal.md`). See `documentation/solve.md`.
 - Attribute columns: see `documentation/attributes.md` for the copy-on-write,
   reference-invalidation and threading rules. `test_attr_model` is the
   model-based oracle; extend it when adding column behaviour.

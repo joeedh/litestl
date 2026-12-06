@@ -257,11 +257,14 @@ Status Ldlt::factorize(const CsrView &a, double shift_rel)
     const double v = std::fabs((a_diag_[i] >= 0 ? vals[a_diag_[i]] : 0.0) + shift);
     max_shifted = v > max_shifted ? v : max_shifted;
   }
-  const double threshold = options_.pivot_rel * max_shifted;
+  const double pivot_rel = options_.pivot_rel;
+  const double floor = options_.pivot_floor_rel * max_shifted;
   info_.max_diag = max_diag;
   info_.shift = shift;
-  info_.threshold = threshold;
-  if (!std::isfinite(shift) || !std::isfinite(threshold)) {
+  info_.threshold = floor;
+  if (!std::isfinite(shift) || !std::isfinite(floor) ||
+      !std::isfinite(pivot_rel * max_shifted))
+  {
     factor_status_ = Status::NotFinite;
     return fail(Status::NotFinite);
   }
@@ -319,6 +322,9 @@ Status Ldlt::factorize(const CsrView &a, double shift_rel)
       lnz[i]++;
     }
     dd[k] = dk;
+    const int32_t diag = a_diag_[perm_[k]];
+    const double col = pivot_rel * std::fabs((diag >= 0 ? vals[diag] : 0.0) + shift);
+    const double threshold = col > floor ? col : floor;
     Status bad = Status::Ok;
     if (!std::isfinite(dk)) {
       bad = Status::NotFinite;
@@ -333,6 +339,7 @@ Status Ldlt::factorize(const CsrView &a, double shift_rel)
       info_.pivot = k;
       info_.pivot_row = perm_[k];
       info_.pivot_value = dk;
+      info_.threshold = threshold;
       factor_status_ = bad;
       return fail(bad);
     }

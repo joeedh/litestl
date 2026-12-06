@@ -2,9 +2,13 @@
  * cotangent-Laplacian systems of grid meshes (tests/solve_test_matrices.h).
  * Not a ctest; run a Release build by hand, single-threaded.
  *
- *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5] [--fill]
+ *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5] [--fill | --orderings]
  *
- * --fill prints only nnz(L) under our AMD and Eigen's (no factorization).
+ * --fill prints, for the grid and the sphere (documentation/supernodal.md) and
+ * their lscm, arap, sdhess and tuttesym systems, nnz(L) and the work Σ c²
+ * under our AMD, our nested dissection and Eigen's AMD (no factorization), and
+ * the two orderings' times. --orderings times Ldlt's analyze and factorize
+ * with AMD and with nested dissection (Ordering::Auto's threshold).
  *
  * Per matrix it reports analysis (ordering + symbolic), factorization and solve
  * times and the factor's nonzeros for:
@@ -159,7 +163,7 @@ void print_row(const char *name, const Row &r, int64_t eigen_nnz, double eigen_f
 void bench(const char *kind, int64_t tris, int reps)
 {
   const int32_t side = test::grid_side_for(tris);
-  const test::GridMesh g = test::make_grid(side, side, 0.3, 0.5, 2026);
+  const test::Mesh g = test::make_grid(side, side, 0.3, 0.5, 2026);
   const bool lscm = strcmp(kind, "lscm") == 0;
   test::System sys = lscm ? test::lscm_system(g) : test::laplacian_system(g);
   const int32_t nrhs = lscm ? 1 : 2;
@@ -236,27 +240,150 @@ void bench(const char *kind, int64_t tris, int reps)
   }
 }
 
-/* Fill only: nnz(L) under our AMD and under Eigen's, from the symbolic
- * analysis alone (no factorization), for a range of sizes. */
-void fill_only(int64_t tris)
+/* Σ c² over L's columns (c: the column's entries below the diagonal), the
+ * multiply-subtracts of a factorization. */
+double work_of(const solve::Ldlt &l)
 {
-  const int32_t side = test::grid_side_for(tris);
-  const test::GridMesh g = test::make_grid(side, side, 0.3, 0.5, 2026);
-  for (int kind = 0; kind < 2; kind++) {
-    const test::System sys = kind == 0 ? test::lscm_system(g) : test::laplacian_system(g);
-    const test::EigenSparse ea = test::to_eigen(sys.a);
-    const util::Vector<int32_t> eperm = test::eigen_amd_perm(ea);
-    solve::Ldlt ours, theirs;
-    ours.analyze(sys.a.view());
-    theirs.analyze(sys.a.view(), {eperm.data(), eperm.size()});
-    printf("%-9s %8d tris  n %8d  nnz(L) ours %11" PRId64 "  Eigen's AMD %11" PRId64 "  ratio %.4f\n",
-           kind == 0 ? "lscm" : "laplacian",
-           g.ntris(),
-           sys.a.n,
-           ours.nnz_l(),
-           theirs.nnz_l(),
-           double(ours.nnz_l()) / double(theirs.nnz_l()));
-    fflush(stdout);
+  const util::span<const int64_t> cp = l.l_col_ptr();
+  double w = 0.0;
+  for (int32_t k = 0; k + 1 < int32_t(cp.size()); k++) {
+    const double c = double(cp[k + 1] - cp[k]);
+    w += c * c;
+  }
+  return w;
+}
+
+/* The plan's meshes: at 10⁵ and 10⁶ triangles the grid is 224² or 707² quads
+ * and the sphere has 158 or 500 bands; other sizes are scaled to match. */
+test::Mesh plan_mesh(bool sphere, int64_t tris)
+{
+  if (sphere) {
+    const int32_t b = tris == 100000    ? 158
+                      : tris == 1000000 ? 500
+                                        : int32_t(std::sqrt(double(tris) / 4.0) + 0.5);
+    return test::make_sphere(b < 2 ? 2 : b, 64.0);
+  }
+  const int32_t side = tris == 100000    ? 224
+                       : tris == 1000000 ? 707
+                                         : test::grid_side_for(tris);
+  return test::make_grid(side, side, 0.3, 0.5, 2026);
+}
+
+const char *const kKinds[4] = {"lscm", "arap", "sdhess", "tuttesym"};
+
+test::System plan_system(const test::Mesh &g, int kind)
+{
+  switch (kind) {
+  case 0:
+    return test::lscm_system(g);
+  case 1:
+    return test::arap_system(g);
+  case 2:
+    return test::sdhess_system(g);
+  default:
+    return test::tuttesym_system(g);
+  }
+}
+
+/* Fill only: nnz(L) and the work Σ c² under our AMD, our nested dissection
+ * and Eigen's AMD, from the symbolic analysis alone, with the orderings'
+ * times (best of reps, interleaved). */
+void fill_only(int64_t tris, int reps)
+{
+  for (int mesh = 0; mesh < 2; mesh++) {
+    const test::Mesh g = plan_mesh(mesh == 1, tris);
+    for (int kind = 0; kind < 4; kind++) {
+      const test::System sys = plan_system(g, kind);
+      const solve::CsrView a = sys.a.view();
+      util::Vector<int32_t> amd, nd;
+      double t_amd = 1e300, t_nd = 1e300;
+      for (int r = 0; r < reps; r++) {
+        uint64_t t0 = time::now_ns();
+        solve::amd_order(a, amd);
+        t_amd = std::fmin(t_amd, seconds_since(t0));
+        t0 = time::now_ns();
+        solve::nd_order(a, nd);
+        t_nd = std::fmin(t_nd, seconds_since(t0));
+      }
+      const test::EigenSparse ea = test::to_eigen(sys.a);
+      const util::Vector<int32_t> eperm = test::eigen_amd_perm(ea);
+      solve::Ldlt la, ln, le;
+      la.analyze(a, {amd.data(), amd.size()});
+      ln.analyze(a, {nd.data(), nd.size()});
+      le.analyze(a, {eperm.data(), eperm.size()});
+      printf(
+          "%-6s %-8s %8d tris  n %8d  nnz(A) %9d | nnz(L) AMD %.4e ND %.4e Eigen %.4e | "
+          "work AMD %.4e ND %.4e Eigen %.4e | ND/AMD %.3f | order AMD %.4f s ND %.4f s "
+          "(%.2fx)\n",
+          mesh ? "sphere" : "grid",
+          kKinds[kind],
+          g.ntris(),
+          a.n,
+          a.nnz(),
+          double(la.nnz_l()),
+          double(ln.nnz_l()),
+          double(le.nnz_l()),
+          work_of(la),
+          work_of(ln),
+          work_of(le),
+          work_of(ln) / work_of(la),
+          t_amd,
+          t_nd,
+          t_nd / t_amd);
+      fflush(stdout);
+    }
+  }
+}
+
+/* Ordering plus factorization with AMD and with nested dissection, for
+ * Ordering::Auto's threshold: Ldlt's analyze (ordering and symbolic) and
+ * factorize, best of reps, interleaved. */
+void orderings(int64_t tris, int reps)
+{
+  for (int mesh = 0; mesh < 2; mesh++) {
+    const test::Mesh g = plan_mesh(mesh == 1, tris);
+    for (int kind : {0, 3}) {
+      const test::System sys = plan_system(g, kind);
+      const solve::CsrView a = sys.a.view();
+      double best[2][2] = {{1e300, 1e300}, {1e300, 1e300}};
+      for (int r = 0; r < reps; r++) {
+        for (int o = 0; o < 2; o++) {
+          solve::LdltOptions opt;
+          opt.ordering = o ? solve::Ordering::NestedDissection : solve::Ordering::Amd;
+          solve::Ldlt l(opt);
+          uint64_t t0 = time::now_ns();
+          l.analyze(a);
+          best[o][0] = std::fmin(best[o][0], seconds_since(t0));
+          t0 = time::now_ns();
+          if (l.factorize(a) != Status::Ok) {
+            fprintf(stderr, "factorize failed\n");
+            exit(1);
+          }
+          best[o][1] = std::fmin(best[o][1], seconds_since(t0));
+        }
+      }
+      int64_t upper = 0;
+      for (int32_t r = 0; r < a.n; r++) {
+        for (int32_t p = a.row_ptr[r]; p < a.row_ptr[r + 1]; p++) {
+          upper += a.cols[p] >= r;
+        }
+      }
+      printf("%-6s %-8s n %8d nnz(upper) %9lld | AMD analyze %.4f factor %.4f total %.4f "
+             "| ND analyze %.4f factor %.4f total "
+             "%.4f | ND/AMD total %.3f\n",
+             mesh ? "sphere" : "grid",
+             kKinds[kind],
+             a.n,
+             (long long)upper,
+             best[0][0],
+             best[0][1],
+             best[0][0] + best[0][1],
+             best[1][0],
+             best[1][1],
+             best[1][0] + best[1][1],
+             (best[1][0] + best[1][1]) / (best[0][0] + best[0][1]));
+      fflush(stdout);
+    }
   }
 }
 
@@ -267,6 +394,7 @@ int main(int argc, char **argv)
   int reps = 3;
   bool xl = false;
   bool fill = false;
+  bool orders = false;
   util::Vector<int64_t> sizes;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--xl") == 0) {
@@ -277,8 +405,9 @@ int main(int argc, char **argv)
     }
     else if (strcmp(argv[i], "--fill") == 0) {
       fill = true;
-    }
-    else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
+    } else if (strcmp(argv[i], "--orderings") == 0) {
+      orders = true;
+    } else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
       for (const char *s = argv[++i]; *s;) {
         char *end = nullptr;
         sizes.append(int64_t(strtod(s, &end)));
@@ -295,7 +424,13 @@ int main(int argc, char **argv)
   }
   if (fill) {
     for (int64_t t : sizes) {
-      fill_only(t);
+      fill_only(t, t >= 1000000 ? 1 : reps);
+    }
+    return 0;
+  }
+  if (orders) {
+    for (int64_t t : sizes) {
+      orderings(t, t >= 1000000 ? 1 : reps);
     }
     return 0;
   }

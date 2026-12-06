@@ -267,7 +267,7 @@ void test_condition_estimate()
 /* On a flat grid the conformal map is the identity, and LSCM must find it. */
 void test_flat_lscm_is_identity()
 {
-  const test::GridMesh g = test::make_grid(20, 15, 0.3, 0.0, 9);
+  const test::Mesh g = test::make_grid(20, 15, 0.3, 0.0, 9);
   const test::System sys = test::lscm_system(g);
   const test::Pinned pins = test::pin_vertices(g, {0, g.nx});
   solve::Ldlt ldlt;

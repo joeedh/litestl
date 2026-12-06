@@ -620,15 +620,16 @@ decision.
 - `test_solve_supernodal`: `SupernodalLdlt` against `Ldlt` on the same
   permutation (L, D and the first bad pivot), `drop_zeros`, `SupernodalSolver`,
   and digests of the factor, solutions and `inverse_norm1_estimate`, the same
-  serially, at 1, 2 and 8 threads, inside a pool task and under the caller's
-  FTZ or rounding mode.
+  serially, at 1, 2 and 8 threads, under each kernel (portable, SSE2, AVX2),
+  inside a pool task and under the caller's FTZ or rounding mode.
   `test_solve_ldlt`'s shared suite also runs over `SupernodalLdlt`. See
   `supernodal.md`.
 - `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles;
   `--fill` reports the fill and the work Σc² for AMD, ND and Eigen's AMD;
   `--orderings` times `Ldlt` under AMD and ND (`Auto`'s threshold); `--symbolic`
-  times the supernodal symbolic analysis; `--shuffle SEED` relabels the meshes'
-  vertices at random first.
+  times the supernodal symbolic analysis; `--supernodal` times `SupernodalLdlt`
+  under AMD and ND against `Ldlt` (with `--threads`, `--kernel`); `--shuffle SEED`
+  relabels the meshes' vertices at random first.
 - `test_solve_gmres`:
   - a known solution of random nonsymmetric matrices, with each diagonal at a
     random position in its row (n = 1, 7, 300), to 2⁻⁴⁵;

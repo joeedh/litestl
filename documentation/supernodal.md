@@ -621,6 +621,7 @@ analysis, both given one AMD ordering, on the grid's LSCM and Laplacian systems.
 | `ordering`, `auto_nd_min_nnz` | `Auto`, 2.5·10⁶ | As `LdltOptions'` |
 | `amd`, `nd` | | The orderings' options |
 | `drop_zeros` | false | Leave exact ±0 off-diagonal entries out of the pattern |
+| `kernel` | `Auto` | The dense kernels (step 5); changes no bit |
 
 ### Differences from `Ldlt`
 
@@ -664,8 +665,8 @@ columns:
 - W is not rounded through D: each product is L(i, k) · W(j, k), with W(j, k)
   the value before the division.
 
-This order is the definition of the bits. Step 5's kernels must reproduce it
-or change the goldens deliberately.
+This order is the definition of the bits. Step 5's SIMD kernels reproduce it
+("Kernels" below).
 
 ### Pivots and statuses
 
@@ -690,6 +691,10 @@ factorization would find.
 Several right-hand sides are interleaved (`y[k * nrhs + c]`). nrhs 1, 2 and 3
 have their own instantiations; others take a generic path. Each column's
 result has the bits it would have if solved alone.
+
+Since step 5, both passes gather each supernode's rows below its block into a
+contiguous buffer, run dense loops over the block, and (forward) scatter them
+back. Each entry gets the same operations in the same order as before.
 
 ### `drop_zeros`
 
@@ -920,3 +925,45 @@ repository.
   3.42 s, an outlier.
 - **At 10⁵** the factor takes 0.150 s at 1 thread and 0.054 s at 8 (2.8×),
   and gains nothing beyond 8.
+
+## Kernels (step 5)
+
+`SupernodalOptions::kernel` picks the factorization's dense kernels. `Auto`,
+the default, takes the widest the CPU has. Every kernel gives the same bits.
+
+| Kernel | Runs on | Trailing update (8 × 4 tiles) | Rows below a panel |
+|---|---|---|---|
+| `Portable` | everything; the only kernel off x86-64 | plain C++; the compiler may vectorize it | column by column |
+| `Sse2` | x86-64 | two passes of 4 × 4, eight 2-wide accumulators | blocks of 8 rows |
+| `Avx2` | x86-64 with AVX2 (`platform::cpu_has_avx2`) | eight 4-wide accumulators | blocks of 16 rows |
+
+- **Why the bits agree.** SIMD runs only across entries, so a lane computes
+  what the portable code computes for that entry. There is no FMA: no
+  `-mfma`, no FMA intrinsic, and `solve/`'s `-ffp-contract=off` still applies.
+- **The rows below a panel.** The portable kernel updates them column by
+  column, as in step 3. The SIMD kernels take each panel column in turn over
+  a block of rows held in registers: entry (i, j) subtracts x(i, k) · w(j, k)
+  for k = 0, …, j − 1 in order, is copied to W, and is divided by dⱼ. Those
+  are the same operations in the same order.
+- **Compilation.** The AVX2 kernels carry `__attribute__((target("avx2")))`
+  on gcc and clang, not a flag for the file, so no shared inline function
+  gets an AVX2 copy. MSVC compiles AVX intrinsics without a flag; the kernels
+  call `_mm256_zeroupper` before calling SSE code.
+- **A kernel the build or CPU lacks** falls back to the widest below it
+  (`SupernodalLdlt::kernel_for`): `Avx2` becomes `Sse2` without AVX2, and
+  every kernel becomes `Portable` off x86-64. AArch64 has no NEON kernel; it
+  runs the portable one.
+- **Packing** for the trailing update copies whole blocks of 8 or 4 rows.
+
+## Tests of the kernels
+
+- **`test_solve_supernodal`'s golden** gives the same three digests under each
+  kernel this build and CPU have: serially, and at 2 threads with every
+  trailing update in 4-column chunks (8-row panel chunks, so the SIMD kernels'
+  short row blocks run too). CI's x86-64 machines have AVX2, so every CI job
+  runs all three kernels. It also checks that `Auto` resolves as `Avx2` does.
+- **MSVC:** no build passes `/arch:AVX2`, so only the AVX2 kernels' own
+  intrinsics use AVX. The windows-msvc job (Debug) checks every kernel's
+  digests; an optimized Windows build is checked by the owner's `vs-clang`
+  Release run of the golden (G3).
+

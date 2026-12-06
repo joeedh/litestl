@@ -96,7 +96,7 @@ int main()
   test::FailureLog log("ldlt on grid systems");
   for (int64_t tris : {20000, 100000}) {
     const int32_t side = test::grid_side_for(tris);
-    const test::GridMesh g = test::make_grid(side, side, 0.3, 0.5, uint64_t(tris));
+    const test::Mesh g = test::make_grid(side, side, 0.3, 0.5, uint64_t(tris));
     const test::System lscm = test::lscm_system(g);
     char name[64];
     snprintf(name, sizeof(name), "lscm %d tris", g.ntris());

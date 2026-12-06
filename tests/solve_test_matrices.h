@@ -1,14 +1,18 @@
 #pragma once
 
-/* Test and benchmark matrices for solve/: random SPD matrices, and the LSCM and
- * cotangent-Laplacian systems of grid meshes (a heightfield over a jittered
- * square grid, two triangles per quad, one diagonal direction). litestl knows
- * nothing of UVs; these are just realistic sparse SPD systems.
+/* Test and benchmark matrices for solve/: random SPD matrices, and UV-style
+ * systems (LSCM, ARAP, Tutte, an SD-like Hessian) on two meshes: a grid (a
+ * heightfield over a jittered square grid, two triangles per quad, one diagonal
+ * direction) and a UV sphere cut along a meridian. litestl knows nothing of
+ * UVs; these are just realistic sparse SPD systems.
  *
- * Everything here uses only + − × ÷ and sqrt, and draws its randomness from
- * SplitMix64, so the matrices are bit-identical on every platform. */
+ * Everything here uses only + − × ÷, sqrt, exact scaling and detmath's trig
+ * (make_sphere, which needs the `detmath` library), and draws its randomness
+ * from SplitMix64, so the matrices are bit-identical on every platform. */
 
+#include "../math/detmath.h"
 #include "../solve/csr.h"
+#include "../util/span.h"
 #include "../util/vector.h"
 #include "splitmix64.h"
 
@@ -164,14 +168,18 @@ inline Csr random_spd_gram(int32_t n, double delta, uint64_t seed)
   return csr_from_triplets(n, t);
 }
 
-struct GridMesh {
+/* A triangle mesh. nx and ny are the grid's quad counts (0 for other meshes);
+ * pin_a and pin_b are two boundary vertices far apart, which the systems below
+ * hold fixed. */
+struct Mesh {
   int32_t nx = 0, ny = 0;
   util::Vector<double> pos; /* xyz per vertex */
   util::Vector<int32_t> tris;
+  int32_t pin_a = 0, pin_b = 0;
 
   int32_t verts() const
   {
-    return (nx + 1) * (ny + 1);
+    return int32_t(pos.size() / 3);
   }
   int32_t ntris() const
   {
@@ -179,14 +187,52 @@ struct GridMesh {
   }
 };
 
+/* g with its vertices renumbered by a seeded random permutation: the same mesh
+ * in another order, as a chart from a real mesh would number it. Triangles
+ * keep their order, so every system's values are the same up to the
+ * relabelling (u and v stay interleaved per vertex). */
+inline Mesh relabel_vertices(const Mesh &g, uint64_t seed)
+{
+  const int32_t nv = g.verts();
+  util::Vector<int32_t> to;
+  to.resize(size_t(nv));
+  for (int32_t v = 0; v < nv; v++) {
+    to[v] = v;
+  }
+  SplitMix64 rng(seed);
+  for (int32_t i = nv - 1; i > 0; i--) {
+    const int32_t j = int32_t(rng.below(uint64_t(i) + 1));
+    const int32_t t = to[i];
+    to[i] = to[j];
+    to[j] = t;
+  }
+  Mesh r;
+  r.nx = g.nx;
+  r.ny = g.ny;
+  r.pos.resize(g.pos.size());
+  for (int32_t v = 0; v < nv; v++) {
+    for (int c = 0; c < 3; c++) {
+      r.pos[3 * to[v] + c] = g.pos[3 * v + c];
+    }
+  }
+  r.tris.resize(g.tris.size());
+  for (size_t i = 0; i < g.tris.size(); i++) {
+    r.tris[i] = to[g.tris[i]];
+  }
+  r.pin_a = to[g.pin_a];
+  r.pin_b = to[g.pin_b];
+  return r;
+}
+
 /* A (nx × ny)-quad grid of spacing 1, each vertex moved by up to `jitter` in x
  * and y and lifted by up to `height` in z. */
-inline GridMesh make_grid(int32_t nx, int32_t ny, double jitter, double height, uint64_t seed)
+inline Mesh make_grid(int32_t nx, int32_t ny, double jitter, double height, uint64_t seed)
 {
   SplitMix64 rng(seed);
-  GridMesh g;
+  Mesh g;
   g.nx = nx;
   g.ny = ny;
+  g.pin_b = nx;
   for (int32_t j = 0; j <= ny; j++) {
     for (int32_t i = 0; i <= nx; i++) {
       const double dx = (2.0 * rng.unit() - 1.0) * jitter;
@@ -209,9 +255,68 @@ inline GridMesh make_grid(int32_t nx, int32_t ny, double jitter, double height, 
   return g;
 }
 
+/* A UV sphere of radius r with `bands` bands (bands >= 2) and 2·bands
+ * segments, cut along the meridian at segment 0 so the chart is a disk: one
+ * vertex at each pole, bands − 1 rings of 2·bands + 1 vertices (the last
+ * duplicating the first, the meridian's right copy), triangle fans at the
+ * poles, and quads between rings split along one diagonal. The poles are the
+ * pins; both sit at x = y = 0, so lscm_system's b is zero (pass your own).
+ * Trig from detmath, so the positions are the same on every platform. */
+inline Mesh make_sphere(int32_t bands, double r)
+{
+  const int32_t b = bands, seg = 2 * bands, ring = seg + 1;
+  util::Vector<double> c, sn;
+  for (int32_t k = 0; k <= seg; k++) {
+    const double a = 0x1.921fb54442d18p+1 * double(k) / double(b); /* π · k / b */
+    c.append(math::detmath::cos(a));
+    sn.append(math::detmath::sin(a));
+  }
+  Mesh g;
+  auto vert = [&](double x, double y, double z) {
+    g.pos.append(x);
+    g.pos.append(y);
+    g.pos.append(z);
+  };
+  vert(0.0, 0.0, r);
+  for (int32_t i = 1; i < b; i++) {
+    for (int32_t s = 0; s < ring; s++) {
+      const int32_t k = s % seg;
+      vert(r * sn[i] * c[k], r * sn[i] * sn[k], r * c[i]);
+    }
+  }
+  vert(0.0, 0.0, -r);
+  const int32_t south = 1 + (b - 1) * ring;
+  auto at = [&](int32_t i, int32_t s) { return 1 + (i - 1) * ring + s; };
+  auto tri = [&](int32_t x, int32_t y, int32_t z) {
+    g.tris.append(x);
+    g.tris.append(y);
+    g.tris.append(z);
+  };
+  for (int32_t s = 0; s < seg; s++) {
+    tri(0, at(1, s), at(1, s + 1));
+  }
+  for (int32_t i = 1; i + 1 < b; i++) {
+    for (int32_t s = 0; s < seg; s++) {
+      const int32_t v00 = at(i, s), v10 = at(i, s + 1), v01 = at(i + 1, s),
+                    v11 = at(i + 1, s + 1);
+      tri(v00, v10, v11);
+      tri(v00, v11, v01);
+    }
+  }
+  for (int32_t s = 0; s < seg; s++) {
+    tri(at(b - 1, s + 1), at(b - 1, s), south);
+  }
+  g.pin_a = 0;
+  g.pin_b = south;
+  return g;
+}
+
 /* The pattern of a system with `block` unknowns per free vertex: rows of
  * vertex i couple to every unknown of each free neighbour of i (and i). */
-inline Csr mesh_pattern(const GridMesh &g, const util::Vector<int32_t> &free_index, int32_t nfree, int32_t block)
+inline Csr mesh_pattern(const Mesh &g,
+                        const util::Vector<int32_t> &free_index,
+                        int32_t nfree,
+                        int32_t block)
 {
   const int64_t nv = g.verts();
   util::Vector<int64_t> pairs;
@@ -273,7 +378,7 @@ struct Pinned {
   int32_t nfree = 0;
 };
 
-inline Pinned pin_vertices(const GridMesh &g, std::initializer_list<int32_t> pins)
+inline Pinned pin_vertices(const Mesh &g, util::span<const int32_t> pins)
 {
   Pinned p;
   p.free_index.resize(size_t(g.verts()));
@@ -291,19 +396,22 @@ inline Pinned pin_vertices(const GridMesh &g, std::initializer_list<int32_t> pin
   return p;
 }
 
+inline Pinned pin_vertices(const Mesh &g, std::initializer_list<int32_t> pins)
+{
+  return pin_vertices(g, util::span<const int32_t>(pins.begin(), pins.size()));
+}
+
 struct System {
   Csr a;
   util::Vector<double> b;
 };
 
-/* The least-squares conformal map's normal equations, unknowns (u, v)
- * interleaved per free vertex. The two pins (vertex 0 and the end of the first
- * row) are held at their x, y positions, so on a flat grid (height 0) the
- * solution is the vertices' own x, y. */
-inline System lscm_system(const GridMesh &g)
+/* The least-squares conformal map's normal equations over the free vertices,
+ * pinned ones held at their x, y. Triangle t's energy is scaled by
+ * 2^tri_exp(t) when tri_exp is given. */
+template <typename TriExp>
+System lscm_assemble(const Mesh &g, const Pinned &pins, TriExp tri_exp)
 {
-  const int32_t pin_a = 0, pin_b = g.nx;
-  const Pinned pins = pin_vertices(g, {pin_a, pin_b});
   System s;
   s.a = mesh_pattern(g, pins.free_index, pins.nfree, 2);
   s.b.resize(size_t(s.a.n));
@@ -337,7 +445,7 @@ inline System lscm_system(const GridMesh &g)
      * u_x − v_y and u_y + v_x. Energy: area × |r|². */
     const double r1[6] = {gx[0], gx[1], gx[2], -gy[0], -gy[1], -gy[2]};
     const double r2[6] = {gy[0], gy[1], gy[2], gx[0], gx[1], gx[2]};
-    const double area = 0.5 * two_area;
+    const double area = std::ldexp(0.5 * two_area, tri_exp(t));
     int32_t dof[6];
     double pinval[6];
     for (int a = 0; a < 3; a++) {
@@ -365,14 +473,21 @@ inline System lscm_system(const GridMesh &g)
   return s;
 }
 
-/* The cotangent Laplacian (ARAP's global matrix) with the same two pins, one
- * unknown per free vertex. b is left zero for the caller to fill. Unpinned,
- * the matrix is singular (constants are in its null space). */
-inline System laplacian_system(const GridMesh &g, bool pinned = true)
+/* LSCM, unknowns (u, v) interleaved per free vertex, with the mesh's two pins
+ * held at their x, y positions, so on a flat grid (height 0) the solution is
+ * the vertices' own x, y. */
+inline System lscm_system(const Mesh &g)
 {
-  const Pinned pins = pinned ? pin_vertices(g, {0, g.nx}) : pin_vertices(g, {});
+  return lscm_assemble(g, pin_vertices(g, {g.pin_a, g.pin_b}), [](int32_t) { return 0; });
+}
+
+/* The cotangent Laplacian over the free vertices, `block` unknowns per vertex
+ * with each component's own copy (couplings between components stored as
+ * explicit zeros). b is left zero. */
+inline System cotan_system(const Mesh &g, const Pinned &pins, int32_t block)
+{
   System s;
-  s.a = mesh_pattern(g, pins.free_index, pins.nfree, 1);
+  s.a = mesh_pattern(g, pins.free_index, pins.nfree, block);
   s.b.resize(size_t(s.a.n));
   for (int32_t t = 0; t < g.ntris(); t++) {
     const int32_t *tv = &g.tris[3 * t];
@@ -388,20 +503,141 @@ inline System laplacian_system(const GridMesh &g, bool pinned = true)
       const double cy = ea[2] * eb[0] - ea[0] * eb[2];
       const double cz = ea[0] * eb[1] - ea[1] * eb[0];
       const double w = 0.5 * dot / std::sqrt(cx * cx + cy * cy + cz * cz);
-      const int32_t fa = pins.free_index[va], fb = pins.free_index[vb];
-      if (fa >= 0) {
-        s.a.vals[s.a.find(fa, fa)] += w;
-      }
-      if (fb >= 0) {
-        s.a.vals[s.a.find(fb, fb)] += w;
-      }
-      if (fa >= 0 && fb >= 0) {
-        s.a.vals[s.a.find(fa, fb)] -= w;
-        s.a.vals[s.a.find(fb, fa)] -= w;
+      for (int32_t k = 0; k < block; k++) {
+        const int32_t fa = pins.free_index[va], fb = pins.free_index[vb];
+        const int32_t ra = fa * block + k, rb = fb * block + k;
+        if (fa >= 0) {
+          s.a.vals[s.a.find(ra, ra)] += w;
+        }
+        if (fb >= 0) {
+          s.a.vals[s.a.find(rb, rb)] += w;
+        }
+        if (fa >= 0 && fb >= 0) {
+          s.a.vals[s.a.find(ra, rb)] -= w;
+          s.a.vals[s.a.find(rb, ra)] -= w;
+        }
       }
     }
   }
   return s;
+}
+
+/* The cotangent Laplacian (ARAP's global matrix) with the mesh's two pins, one
+ * unknown per free vertex. b is left zero for the caller to fill. Unpinned,
+ * the matrix is singular (constants are in its null space). */
+inline System laplacian_system(const Mesh &g, bool pinned = true)
+{
+  return cotan_system(
+      g, pinned ? pin_vertices(g, {g.pin_a, g.pin_b}) : pin_vertices(g, {}), 1);
+}
+
+/* ARAP's global matrix for (u, v) together: the cotangent Laplacian ⊗ I₂ on
+ * LSCM's pattern, so every u–v coupling is stored as an explicit zero, with
+ * pin_a fixed. */
+inline System arap_system(const Mesh &g)
+{
+  return cotan_system(g, pin_vertices(g, {g.pin_a}), 2);
+}
+
+/* The vertices on boundary edges (edges of one triangle), ascending. */
+inline util::Vector<int32_t> boundary_vertices(const Mesh &g)
+{
+  const int64_t nv = g.verts();
+  util::Vector<int64_t> edges;
+  for (int32_t t = 0; t < g.ntris(); t++) {
+    for (int c = 0; c < 3; c++) {
+      const int64_t a = g.tris[3 * t + c], b = g.tris[3 * t + (c + 1) % 3];
+      edges.append(a < b ? a * nv + b : b * nv + a);
+    }
+  }
+  edges.sort();
+  util::Vector<uint8_t> on;
+  on.resize(size_t(nv));
+  for (int64_t v = 0; v < nv; v++) {
+    on[v] = 0;
+  }
+  for (size_t i = 0; i < edges.size();) {
+    size_t j = i;
+    while (j < edges.size() && edges[j] == edges[i]) {
+      j++;
+    }
+    if (j - i == 1) {
+      on[edges[i] / nv] = 1;
+      on[edges[i] % nv] = 1;
+    }
+    i = j;
+  }
+  util::Vector<int32_t> out;
+  for (int64_t v = 0; v < nv; v++) {
+    if (on[v]) {
+      out.append(int32_t(v));
+    }
+  }
+  return out;
+}
+
+/* Tutte's symmetric system: the scalar cotangent Laplacian on the interior
+ * vertices, the boundary removed. */
+inline System tuttesym_system(const Mesh &g)
+{
+  const util::Vector<int32_t> bnd = boundary_vertices(g);
+  return cotan_system(g, pin_vertices(g, {bnd.data(), bnd.size()}), 1);
+}
+
+/* Removes the unknowns in `drop` (ascending) from the symmetric matrix and
+ * the right-hand side. */
+inline System drop_unknowns(const System &in, util::span<const int32_t> drop)
+{
+  const Csr &a = in.a;
+  util::Vector<int32_t> idx;
+  idx.resize(size_t(a.n));
+  int32_t n = 0;
+  for (int32_t i = 0, d = 0; i < a.n; i++) {
+    const bool gone = d < int32_t(drop.size()) && drop[d] == i;
+    d += gone ? 1 : 0;
+    idx[i] = gone ? -1 : n++;
+  }
+  System s;
+  s.a.n = n;
+  s.a.storage = a.storage;
+  s.a.row_ptr.append(0);
+  for (int32_t i = 0; i < a.n; i++) {
+    if (idx[i] < 0) {
+      continue;
+    }
+    s.b.append(in.b[i]);
+    for (int32_t p = a.row_ptr[i]; p < a.row_ptr[i + 1]; p++) {
+      if (idx[a.cols[p]] >= 0) {
+        s.a.cols.append(idx[a.cols[p]]);
+        s.a.vals.append(a.vals[p]);
+      }
+    }
+    s.a.row_ptr.append(int32_t(s.a.cols.size()));
+  }
+  return s;
+}
+
+/* A stand-in for a Newton Hessian (UberTopo's SD energy): LSCM's pattern with a
+ * 3-unknown gauge removed (pin_a's u and v, and pin_b's u), and triangle
+ * energies scaled by 2^0 .. 2^37 in bands across the triangles, so the
+ * diagonal spans about 11 orders of magnitude. Each a_ii is raised by
+ * 2⁻²⁰ a_ii to remove the rest of the similarity null space. */
+inline System sdhess_system(const Mesh &g)
+{
+  const int32_t nt = g.ntris();
+  System full = lscm_assemble(g, pin_vertices(g, {g.pin_a}), [nt](int32_t t) {
+    return int32_t((int64_t(38) * t) / (nt > 0 ? nt : 1));
+  });
+  for (int32_t i = 0; i < full.a.n; i++) {
+    const int32_t p = full.a.find(i, i);
+    full.a.vals[p] += std::ldexp(full.a.vals[p], -20);
+  }
+  int32_t fb = 0;
+  for (int32_t v = 0; v < g.pin_b; v++) {
+    fb += v == g.pin_a ? 0 : 1;
+  }
+  const int32_t drop[1] = {2 * fb};
+  return drop_unknowns(full, {drop, 1});
 }
 
 /* The quad count per side giving about `tris` triangles. */

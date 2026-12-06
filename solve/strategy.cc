@@ -399,8 +399,14 @@ namespace {
 
 bool same_ldlt_options(const LdltOptions &a, const LdltOptions &b)
 {
+  const NdOptions &x = a.nd, &y = b.nd;
   return a.pivot_rel == b.pivot_rel && a.pivot_floor_rel == b.pivot_floor_rel &&
-         a.ordering == b.ordering && a.amd.dense_alpha == b.amd.dense_alpha;
+         a.ordering == b.ordering && a.auto_nd_min_nnz == b.auto_nd_min_nnz &&
+         a.amd.dense_alpha == b.amd.dense_alpha && x.leaf_size == y.leaf_size &&
+         x.min_balance == y.min_balance && x.refine_passes == y.refine_passes &&
+         x.coarsen_to == y.coarsen_to && x.initial_tries == y.initial_tries &&
+         x.trials == y.trials && x.trial_div == y.trial_div &&
+         x.dense_alpha == y.dense_alpha && x.amd.dense_alpha == y.amd.dense_alpha;
 }
 
 } // namespace

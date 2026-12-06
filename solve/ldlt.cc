@@ -38,14 +38,31 @@ Status Ldlt::analyze(const CsrView &a)
   if (pe != PatternError::None) {
     return fail(Status::InvalidInput, pe);
   }
-  if (options_.ordering == Ordering::Amd) {
-    detail::amd_order_checked(a, perm_, options_.amd, &info_.amd);
+  Ordering ordering = options_.ordering;
+  if (ordering == Ordering::Auto) {
+    int64_t upper = 0;
+    for (int32_t r = 0; r < a.n; r++) {
+      for (int32_t p = a.row_ptr[r]; p < a.row_ptr[r + 1]; p++) {
+        upper += a.cols[p] >= r;
+      }
+    }
+    ordering =
+        upper >= options_.auto_nd_min_nnz ? Ordering::NestedDissection : Ordering::Amd;
   }
-  else {
+  switch (ordering) {
+  case Ordering::Amd:
+  case Ordering::Auto:
+    detail::amd_order_checked(a, perm_, options_.amd, &info_.amd);
+    break;
+  case Ordering::NestedDissection:
+    detail::nd_order_checked(a, perm_, options_.nd, &info_.nd);
+    break;
+  case Ordering::Natural:
     perm_.resize(size_t(a.n));
     for (int32_t i = 0; i < a.n; i++) {
       perm_[i] = i;
     }
+    break;
   }
   return analyze_ordered(a);
 }
@@ -209,8 +226,10 @@ Status Ldlt::factorize(const CsrView &a, double shift_rel)
 {
   factor_status_ = Status::InvalidInput;
   const AmdInfo amd = info_.amd;
+  const NdInfo nd = info_.nd;
   info_ = LdltInfo{};
   info_.amd = amd;
+  info_.nd = nd;
   if (!analyzed_ || !same_pattern(a) || (a.nnz() > 0 && !a.vals) || !std::isfinite(shift_rel) ||
       shift_rel < 0.0)
   {

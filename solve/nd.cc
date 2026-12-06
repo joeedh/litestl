@@ -1,9 +1,13 @@
 #include "nd.h"
 
+#include "../platform/cpu.h"
 #include "../util/sort.h"
+#include "../util/task.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <functional>
 
 namespace litestl::solve {
 
@@ -129,9 +133,23 @@ struct Moved {
   uint8_t old;
 };
 
+/* What the workers share: the graphs (read only once built), the order of
+ * the compressed vertices (each item owns a range) and the permutation (each
+ * item owns a range of positions). */
+struct Shared {
+  util::Vector<int32_t> oxadj, oadj;
+  util::Vector<int32_t> dense;
+  Graph gc;
+  util::Vector<int32_t> mptr, members;
+  util::Vector<int32_t> order;
+  util::Vector<int32_t> *perm = nullptr;
+};
+
 class Dissector {
 public:
-  Dissector(const NdOptions &opt, NdInfo &info) : opt_(opt), info_(info)
+  Dissector(const NdOptions &opt, NdInfo &info, Shared &sh)
+      : opt_(opt), info_(info), sh_(sh), oxadj_(sh.oxadj), oadj_(sh.oadj), dense_(sh.dense),
+        gc_(sh.gc), mptr_(sh.mptr), members_(sh.members), order_(sh.order), perm_(sh.perm)
   {
   }
 
@@ -141,6 +159,8 @@ private:
   struct Item {
     int32_t begin, end, pos, depth;
   };
+
+  void run_parallel(int32_t workers);
 
   void build_graphs(const CsrView &a);
   void dissect(const Item &it);
@@ -160,17 +180,18 @@ private:
 
   const NdOptions &opt_;
   NdInfo &info_;
+  Shared &sh_;
   int32_t n_ = 0;
 
   /* The graph without its dense rows, and its compression. */
-  util::Vector<int32_t> oxadj_, oadj_;
-  util::Vector<int32_t> dense_;
-  Graph gc_;
-  util::Vector<int32_t> mptr_, members_;
+  util::Vector<int32_t> &oxadj_, &oadj_;
+  util::Vector<int32_t> &dense_;
+  Graph &gc_;
+  util::Vector<int32_t> &mptr_, &members_;
 
-  util::Vector<int32_t> order_; /* compressed vertices, partitioned by the items */
+  util::Vector<int32_t> &order_; /* compressed vertices, partitioned by the items */
   util::Vector<Item> stack_;
-  util::Vector<int32_t> *perm_ = nullptr;
+  util::Vector<int32_t> *&perm_;
 
   /* Workspace. */
   util::Vector<int32_t> loc_, oloc_, comp_, queue_, dist_, marker_, match_, tmp_;
@@ -457,10 +478,90 @@ void Dissector::run(const CsrView &a, util::Vector<int32_t> &perm)
   if (nc > 0) {
     stack_.append({0, nc, 0, 0});
   }
+  const int32_t workers =
+      nc >= opt_.parallel_min && nc > opt_.leaf_size ? task::parallel_worker_count(opt_.max_threads) : 1;
+  if (workers > 1) {
+    run_parallel(workers);
+    return;
+  }
   while (stack_.size() > 0) {
     const Item it = stack_[stack_.size() - 1];
     stack_.pop_back();
     dissect(it);
+  }
+}
+
+/* Parts are dissected in rounds. While there are few parts, each round
+ * bisects every part once; once there are enough, or a part is small, a
+ * worker orders it to the end. Every part's ordering is computed from its own
+ * vertices alone and written to its own positions, so the result is the
+ * serial one whatever the worker or round. */
+void Dissector::run_parallel(int32_t workers)
+{
+  constexpr int32_t kItemsPerWorker = 4;
+  const int32_t nc = gc_.n;
+  util::Vector<NdInfo> infos;
+  util::Vector<util::Vector<detail::NdBisectionTrace>> traces;
+  util::Vector<Dissector *> ws;
+  infos.resize(size_t(workers));
+  traces.resize(size_t(workers));
+  ws.resize(size_t(workers));
+  for (int32_t w = 0; w < workers; w++) {
+    ws[w] = alloc::New<Dissector>("nd worker", std::cref(opt_), std::ref(infos[w]), std::ref(sh_));
+    ws[w]->n_ = n_;
+    ws[w]->trace = trace ? &traces[w] : nullptr;
+    fill(ws[w]->loc_, size_t(nc), -1);
+    fill(ws[w]->oloc_, size_t(n_), -1);
+  }
+  util::Vector<Item> frontier;
+  for (const Item &it : stack_) {
+    frontier.append(it);
+  }
+  stack_.clear();
+  const int64_t small = std::max<int64_t>(int64_t(nc) / (int64_t(kItemsPerWorker) * workers), 1);
+  while (frontier.size() > 0) {
+    const bool finish = int64_t(frontier.size()) >= int64_t(kItemsPerWorker) * workers;
+    /* Largest first, for balance. */
+    std::sort(frontier.data(), frontier.data() + frontier.size(), [](const Item &x, const Item &y) {
+      const int32_t mx = x.end - x.begin, my = y.end - y.begin;
+      return mx != my ? mx > my : x.begin < y.begin;
+    });
+    task::parallel_for_dynamic(int(frontier.size()), workers, [&](int w, int i) {
+      platform::ScopedDefaultFpEnv fp;
+      Dissector &d = *ws[w];
+      const Item &it = frontier[i];
+      const size_t base = d.stack_.size();
+      d.stack_.append(it);
+      if (!finish && it.end - it.begin > small) {
+        const Item top = d.stack_.pop_back();
+        d.dissect(top);
+        return;
+      }
+      while (d.stack_.size() > base) {
+        const Item top = d.stack_.pop_back();
+        d.dissect(top);
+      }
+    });
+    frontier.clear();
+    for (Dissector *d : ws) {
+      for (const Item &it : d->stack_) {
+        frontier.append(it);
+      }
+      d->stack_.clear();
+    }
+  }
+  for (int32_t w = 0; w < workers; w++) {
+    const NdInfo &x = infos[w];
+    info_.separators += x.separators;
+    info_.separator_rows += x.separator_rows;
+    info_.leaves += x.leaves;
+    info_.depth = std::max(info_.depth, x.depth);
+    if (trace) {
+      for (const detail::NdBisectionTrace &t : traces[w]) {
+        trace->append(t);
+      }
+    }
+    alloc::Delete(ws[w]);
   }
 }
 
@@ -1356,9 +1457,18 @@ void nd_order_checked(const CsrView &a,
   if (trace) {
     trace->clear();
   }
-  Dissector d(options, out);
+  Shared sh;
+  Dissector d(options, out, sh);
   d.trace = trace;
   d.run(a, perm);
+  if (trace) {
+    /* By position, the enclosing part first, whatever the order parts ran in. */
+    std::sort(trace->data(),
+              trace->data() + trace->size(),
+              [](const NdBisectionTrace &x, const NdBisectionTrace &y) {
+                return x.a_begin != y.a_begin ? x.a_begin < y.a_begin : x.s_end > y.s_end;
+              });
+  }
 }
 
 PatternError nd_order_traced(const CsrView &a,

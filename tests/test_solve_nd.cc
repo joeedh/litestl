@@ -5,6 +5,7 @@
 #include "../solve/ldlt.h"
 #include "../solve/nd.h"
 #include "../util/hash128.h"
+#include "../util/task.h"
 
 #include "solve_test_matrices.h"
 #include "test_harness.h"
@@ -389,7 +390,73 @@ void test_ldlt_orderings()
   test_assert(memcmp(above.permutation().data(), nd.data(), nd.size() * 4) == 0);
 }
 
+/* Parts are dissected in parallel: the permutation, the info and the trace
+ * are the serial ones at any thread count, and from inside a pool task. */
+void test_threads()
+{
+  const test::Mesh grid = test::make_grid(70, 64, 0.3, 0.5, 11);
+  const test::Mesh sphere = test::make_sphere(30, 64.0);
+  const Csr cases[] = {test::lscm_system(grid).a,
+                       test::sdhess_system(sphere).a,
+                       test::random_spd_dominant(3000, 8, 12)};
+  test::FailureLog log("threads");
+  for (const Csr &a : cases) {
+    for (int32_t deep_opt = 0; deep_opt < 2; deep_opt++) {
+      solve::NdOptions opt = deep_opt ? deep() : solve::NdOptions{};
+      opt.parallel_min = 0;
+      opt.max_threads = 1;
+      util::Vector<int32_t> p1, pt;
+      util::Vector<solve::detail::NdBisectionTrace> t1, tt;
+      solve::NdInfo i1, it;
+      test_assert(solve::detail::nd_order_traced(a.view(), p1, opt, &i1, &t1) ==
+                  solve::PatternError::None);
+      for (const int32_t threads : {2, 3, 8}) {
+        opt.max_threads = threads;
+        test_assert(solve::detail::nd_order_traced(a.view(), pt, opt, &it, &tt) ==
+                    solve::PatternError::None);
+        log.count_case();
+        log.check(pt.size() == p1.size() &&
+                      memcmp(pt.data(), p1.data(), sizeof(int32_t) * p1.size()) == 0 &&
+                      tt.size() == t1.size() &&
+                      memcmp(tt.data(), t1.data(), sizeof(t1[0]) * t1.size()) == 0 &&
+                      memcmp(&it, &i1, sizeof(it)) == 0,
+                  [&] { fprintf(stderr, "n %d, %d threads", a.n, threads); });
+      }
+    }
+  }
+  log.finish();
+
+  /* From inside a pool task, nd_order runs serially. */
+  const Csr &a = cases[0];
+  solve::NdOptions opt;
+  opt.parallel_min = 0;
+  util::Vector<int32_t> expect;
+  test_assert(solve::nd_order(a.view(), expect, opt) == solve::PatternError::None);
+  util::Vector<int32_t> got[2];
+  bool in_worker[2] = {false, false};
+  task::parallel_for_dynamic(2, 2, [&](int, int i) {
+    in_worker[i] = task::in_pool_worker();
+    test_assert(solve::nd_order(a.view(), got[i], opt) == solve::PatternError::None);
+  });
+  test_assert(in_worker[0] || in_worker[1] || task::pool_worker_count() < 2);
+  for (int i = 0; i < 2; i++) {
+    test_assert(got[i].size() == expect.size() &&
+                memcmp(got[i].data(), expect.data(), sizeof(int32_t) * expect.size()) == 0);
+  }
+}
+
+void test_golden_at(int32_t threads);
+
+/* The golden, also at 1, 2 and 8 threads with every graph dissected in
+ * parallel. */
 void test_golden()
+{
+  for (const int32_t threads : {0, 1, 2, 8}) {
+    test_golden_at(threads);
+  }
+}
+
+void test_golden_at(int32_t threads)
 {
   const hash::Hash128 expected = {0x79c7ddaa57553cf7ull, 0x548621a5a5cd7f63ull};
   hash::Hasher128 h(hash::DomainTag::Test);
@@ -404,7 +471,11 @@ void test_golden()
     const Csr &a = cases[k / 2];
     util::Vector<int32_t> perm;
     solve::NdInfo info;
-    const solve::NdOptions opt = k % 2 ? deep() : solve::NdOptions{};
+    solve::NdOptions opt = k % 2 ? deep() : solve::NdOptions{};
+    if (threads > 0) {
+      opt.max_threads = threads;
+      opt.parallel_min = 0;
+    }
     test_assert(solve::nd_order(a.view(), perm, opt, &info) == solve::PatternError::None);
     for (int32_t i : perm) {
       h.i32(i);
@@ -422,7 +493,7 @@ void test_golden()
     fflush(stdout);
   }
   if (value != expected) {
-    fprintf(stderr, "nd digest changed: %s\n", value.hex().c_str());
+    fprintf(stderr, "nd digest changed (threads %d): %s\n", threads, value.hex().c_str());
   }
   test_assert(value == expected);
 }
@@ -438,6 +509,8 @@ int main()
   test_sphere_sizes();
   printf("Ldlt orderings\n");
   test_ldlt_orderings();
+  printf("threads\n");
+  test_threads();
   printf("golden\n");
   test_golden();
   return test_end();

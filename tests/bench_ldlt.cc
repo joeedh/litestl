@@ -2,9 +2,11 @@
  * cotangent-Laplacian systems of grid meshes (tests/solve_test_matrices.h).
  * Not a ctest; run a Release build by hand, single-threaded.
  *
- *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5] [--fill]
+ *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5] [--fill | --symbolic]
  *
  * --fill prints only nnz(L) under our AMD and Eigen's (no factorization).
+ * --symbolic times analyze_supernodal against Ldlt's symbolic analysis on one
+ * AMD ordering, and prints the supernodes, the stored entries and the arena.
  *
  * Per matrix it reports analysis (ordering + symbolic), factorization and solve
  * times and the factor's nonzeros for:
@@ -17,8 +19,9 @@
  * 20 such solves. Factor and solve times are the best of N repetitions. */
 
 #include "../platform/time.h"
-#include "../util/alloc.h"
 #include "../solve/ldlt.h"
+#include "../solve/supernodal.h"
+#include "../util/alloc.h"
 
 #include "solve_test_eigen.h"
 
@@ -260,6 +263,65 @@ void fill_only(int64_t tris)
   }
 }
 
+/* The supernodal symbolic analysis against Ldlt's, on the same AMD ordering
+ * (best of reps, interleaved). */
+void symbolic(int64_t tris, int reps)
+{
+  const int32_t side = test::grid_side_for(tris);
+  const test::GridMesh g = test::make_grid(side, side, 0.3, 0.5, 2026);
+  for (int kind = 0; kind < 2; kind++) {
+    const test::System sys = kind == 0 ? test::lscm_system(g) : test::laplacian_system(g);
+    const solve::CsrView a = sys.a.view();
+    util::Vector<int32_t> perm;
+    solve::amd_order(a, perm);
+    double t_ldlt = 1e300, t_sn = 1e300;
+    solve::SupernodalSymbolic s;
+    for (int r = 0; r < reps; r++) {
+      solve::Ldlt l;
+      uint64_t t0 = time::now_ns();
+      l.analyze(a, {perm.data(), perm.size()});
+      t_ldlt = std::fmin(t_ldlt, seconds_since(t0));
+      t0 = time::now_ns();
+      solve::analyze_supernodal(a, {perm.data(), perm.size()}, {}, s);
+      t_sn = std::fmin(t_sn, seconds_since(t0));
+    }
+    solve::SupernodalSymbolic f;
+    solve::SupernodalAnalyzeOptions fo;
+    fo.relax = false;
+    solve::analyze_supernodal(a, {perm.data(), perm.size()}, fo, f);
+    int64_t top = 0, total = 0, mmax = 0;
+    for (int32_t k = 0; k < s.nsuper; k++) {
+      total += s.sn_work[k];
+      mmax = std::max(mmax, int64_t(s.width(k)) + s.rows_below(k));
+    }
+    for (int32_t p = s.task_ptr[s.ntasks]; p < s.nsuper; p++) {
+      top += s.sn_work[s.sched[p]];
+    }
+    printf("%-9s n %8d | analyze Ldlt %.4f s supernodal %.4f s (%.2fx) | supernodes %7d "
+           "(fundamental %7d) | "
+           "nnz(L) %.4e stored %.4e (+%.1f%%) | L %.0f MB arena %.0f + %.0f MB (top + "
+           "one task scratch) | tasks %d top work %.0f%% | "
+           "largest front %" PRId64 "\n",
+           kind == 0 ? "lscm" : "laplacian",
+           a.n,
+           t_ldlt,
+           t_sn,
+           t_sn / t_ldlt,
+           s.nsuper,
+           f.nsuper,
+           double(s.nnz_l_structural),
+           double(s.nnz_l),
+           100.0 * double(s.nnz_l - s.nnz_l_structural) / double(s.nnz_l_structural),
+           double(s.l_offset[s.nsuper]) * 8e-6,
+           double(s.top_arena) * 8e-6,
+           double(s.task_arena) * 8e-6,
+           s.ntasks,
+           100.0 * double(top) / double(total),
+           mmax);
+    fflush(stdout);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -267,6 +329,7 @@ int main(int argc, char **argv)
   int reps = 3;
   bool xl = false;
   bool fill = false;
+  bool sym = false;
   util::Vector<int64_t> sizes;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--xl") == 0) {
@@ -277,8 +340,9 @@ int main(int argc, char **argv)
     }
     else if (strcmp(argv[i], "--fill") == 0) {
       fill = true;
-    }
-    else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
+    } else if (strcmp(argv[i], "--symbolic") == 0) {
+      sym = true;
+    } else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
       for (const char *s = argv[++i]; *s;) {
         char *end = nullptr;
         sizes.append(int64_t(strtod(s, &end)));
@@ -296,6 +360,12 @@ int main(int argc, char **argv)
   if (fill) {
     for (int64_t t : sizes) {
       fill_only(t);
+    }
+    return 0;
+  }
+  if (sym) {
+    for (int64_t t : sizes) {
+      symbolic(t, t >= 1000000 ? 1 : reps);
     }
     return 0;
   }

@@ -142,6 +142,9 @@ struct SupernodalAnalyzeOptions {
   /** Merge supernodes by kRelaxRules. Off gives the fundamental supernodes
    * (for tests). */
   bool relax = true;
+  /** Below this total work the schedule is one task. Changes no bit; tests
+   * lower it to split small matrices into tasks. */
+  int64_t task_min_work = int64_t(1) << 24;
 };
 
 /**
@@ -186,6 +189,18 @@ struct SupernodalOptions {
    * change between factorizations.
    */
   bool drop_zeros = false;
+
+  /** Threads to factor on, and at most to order on (0: the pool's). Changes
+   * no bit. */
+  int32_t max_threads = 0;
+  /** SupernodalAnalyzeOptions::task_min_work. */
+  int64_t task_min_work = int64_t(1) << 24;
+  /** Trailing updates of at least this many multiply-adds are split into
+   * chunks of chunk_columns columns across threads: in the top fronts, and
+   * in every front when the schedule is one task. Neither changes a bit;
+   * tests lower them to run small fronts in chunks. */
+  int64_t chunk_min_work = int64_t(1) << 21;
+  int32_t chunk_columns = 64;
 };
 
 /**
@@ -198,9 +213,10 @@ struct SupernodalOptions {
  * order. A front adds the original entries (and the shift) first, then its
  * children's update matrices in increasing child order.
  *
- * Deterministic: serial, and only + − × ÷ under the library's strict FP
- * flags, so the bits are the same on every platform. A caller that changes
- * the floating-point environment (rounding, flush-to-zero) gets other bits.
+ * Deterministic: only + − × ÷ under the library's strict FP flags, in the
+ * default floating-point environment whatever the caller's, so the bits are
+ * the same on every platform and at any thread count. Threads split subtrees
+ * and the columns of large fronts, never a sum.
  *
  * permutation() is the final elimination order: the ordering composed with
  * the supernodes' postorder. info().pivot indexes it; info().pivot_row is the
@@ -300,8 +316,10 @@ private:
   SupernodalSymbolic sym_;
   int32_t max_front_ = 0;
   util::Vector<double> lx_, d_, arena_;
-  /* factorize's panel workspace. */
-  util::Vector<double> wcol_, lpack_, wpack_;
+  /* factorize's panel workspace, per worker. */
+  util::Vector<double> wcol_, lpack_, wpack_, rowbuf_;
+  /* The tasks by decreasing work. */
+  util::Vector<int32_t> task_order_;
 };
 
 } // namespace litestl::solve

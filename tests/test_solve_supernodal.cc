@@ -7,11 +7,14 @@
 #include "../solve/ldlt.h"
 #include "../solve/linear_solver.h"
 #include "../solve/supernodal.h"
+#include "../platform/cpu.h"
 #include "../util/hash128.h"
+#include "../util/task.h"
 
 #include "solve_test_matrices.h"
 #include "test_harness.h"
 
+#include <cfenv>
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
@@ -134,6 +137,18 @@ void test_factor_vs_ldlt()
 /* Several bad pivots in different subtrees: the one with the smallest
  * elimination index is reported, as Ldlt reports it on the same
  * permutation. */
+/* Every override at its smallest: as many tasks as the schedule makes, and
+ * every trailing update in 4-column chunks. */
+solve::SupernodalOptions parallel_options(int32_t threads)
+{
+  solve::SupernodalOptions o = amd_options();
+  o.max_threads = threads;
+  o.task_min_work = 0;
+  o.chunk_min_work = 0;
+  o.chunk_columns = 4;
+  return o;
+}
+
 void test_first_bad_pivot()
 {
   test::FailureLog log("first bad pivot");
@@ -147,6 +162,14 @@ void test_first_bad_pivot()
     }
     SupernodalLdlt f;
     const Status st = f.compute(a.view());
+    /* In parallel, every task stops at its own first bad pivot. */
+    SupernodalLdlt fp(parallel_options(3));
+    const Status sp = fp.compute(a.view());
+    log.check(sp == st && fp.info().pivot == f.info().pivot &&
+                  fp.info().pivot_row == f.info().pivot_row &&
+                  memcmp(&fp.info().pivot_value, &f.info().pivot_value, sizeof(double)) == 0 &&
+                  fp.symbolic().ntasks > 1,
+              [&] { fprintf(stderr, "seed %d: parallel %s at %d", int(seed), solve::status_name(sp), fp.info().pivot); });
     solve::Ldlt l;
     test_assert(l.analyze(a.view(), f.permutation()) == Status::Ok);
     const Status sl = l.factorize(a.view());
@@ -260,31 +283,29 @@ void hash_doubles(hash::Hasher128 &h, util::span<const double> v)
   }
 }
 
+struct Digests {
+  hash::Hash128 h[3];
+  int32_t max_front = 0, max_tasks = 0;
+};
+
 /* The factor, the solutions (one and three right-hand sides) and the
- * condition estimate, as separate digests, on AMD orderings. The grid has
- * fronts of 256 rows and more, full panels and edge tiles. */
-void test_golden()
+ * condition estimate, as separate digests, on AMD orderings. */
+Digests golden_digests(util::span<const Csr> cases,
+                       const util::Vector<double> *rhs,
+                       const solve::SupernodalOptions &opt)
 {
-  const hash::Hash128 expected[3] = {
-      {0x769be4139dd94afdull, 0x7c6bf9e58bfae967ull},
-      {0x3039799704216d8full, 0x6eddac3befc26d7aull},
-      {0x2dabad0241af1cf4ull, 0x15147a9d39ccf547ull},
-  };
   hash::Hasher128 hf(hash::DomainTag::Test), hs(hash::DomainTag::Test),
       he(hash::DomainTag::Test);
-  const Csr cases[] = {test::lscm_system(test::make_grid(90, 90, 0.3, 0.5, 8)).a,
-                       test::sdhess_system(test::make_sphere(24, 64.0)).a,
-                       test::tuttesym_system(test::make_grid(40, 40, 0.3, 0.5, 9)).a,
-                       dense_spd(150, 10),
-                       test::random_spd_dominant(3000, 8, 11)};
-  int32_t max_front = 0;
-  for (const Csr &a : cases) {
-    SupernodalLdlt f(amd_options());
+  Digests out;
+  for (size_t k = 0; k < cases.size(); k++) {
+    const Csr &a = cases[k];
+    SupernodalLdlt f(opt);
     test_assert(f.compute(a.view(), 0x1p-50) == Status::Ok);
     const SupernodalSymbolic &s = f.symbolic();
     for (int32_t sn = 0; sn < s.nsuper; sn++) {
-      max_front = std::max(max_front, s.width(sn) + s.rows_below(sn));
+      out.max_front = std::max(out.max_front, s.width(sn) + s.rows_below(sn));
     }
+    out.max_tasks = std::max(out.max_tasks, s.ntasks);
     hf.i32(a.n).i64(f.nnz_l());
     for (int32_t v : f.permutation()) {
       hf.i32(v);
@@ -292,7 +313,7 @@ void test_golden()
     hash_doubles(hf, f.d());
     hash_doubles(hf, f.l_values());
 
-    const util::Vector<double> b = random_vector(a.n * 3, uint64_t(a.n));
+    const util::Vector<double> &b = rhs[k];
     util::Vector<double> x;
     x.resize(b.size());
     test_assert(f.solve({b.data(), size_t(a.n)}, {x.data(), size_t(a.n)}) == Status::Ok);
@@ -301,22 +322,134 @@ void test_golden()
     hash_doubles(hs, {x.data(), x.size()});
     he.f64_bits(f.inverse_norm1_estimate());
   }
-  test_assert(max_front >= 256);
-  const hash::Hash128 got[3] = {hf.finish(), hs.finish(), he.finish()};
+  out.h[0] = hf.finish();
+  out.h[1] = hs.finish();
+  out.h[2] = he.finish();
+  return out;
+}
+
+bool check_digests(const Digests &got, const char *config)
+{
+  const hash::Hash128 expected[3] = {
+      {0x769be4139dd94afdull, 0x7c6bf9e58bfae967ull},
+      {0x3039799704216d8full, 0x6eddac3befc26d7aull},
+      {0x2dabad0241af1cf4ull, 0x15147a9d39ccf547ull},
+  };
   const char *names[3] = {"factor", "solve", "estimate"};
+  bool ok = true;
   for (int i = 0; i < 3; i++) {
     if (getenv("LITESTL_PRINT_GOLDENS")) {
-      printf("supernodal %s digest = {0x%016" PRIx64 "ull, 0x%016" PRIx64 "ull}\n",
+      printf("supernodal %s digest (%s) = {0x%016" PRIx64 "ull, 0x%016" PRIx64 "ull}\n",
              names[i],
-             got[i].lo,
-             got[i].hi);
+             config,
+             got.h[i].lo,
+             got.h[i].hi);
       fflush(stdout);
     }
-    if (got[i] != expected[i]) {
-      fprintf(stderr, "supernodal %s digest changed: %s\n", names[i], got[i].hex().c_str());
+    if (got.h[i] != expected[i]) {
+      fprintf(stderr,
+              "supernodal %s digest changed (%s): %s\n",
+              names[i],
+              config,
+              got.h[i].hex().c_str());
+      ok = false;
     }
-    test_assert(got[i] == expected[i]);
   }
+  return ok;
+}
+
+/* The golden, serially and in parallel: the grid has fronts of 256 rows and
+ * more, full panels and edge tiles. The digests are the same at 1, 2 and 8
+ * threads with every override at its smallest, with one task and chunked
+ * fronts, from inside a pool task, and when the caller changes the
+ * floating-point environment. */
+void test_golden()
+{
+  const Csr cases[] = {test::lscm_system(test::make_grid(90, 90, 0.3, 0.5, 8)).a,
+                       test::sdhess_system(test::make_sphere(24, 64.0)).a,
+                       test::tuttesym_system(test::make_grid(40, 40, 0.3, 0.5, 9)).a,
+                       dense_spd(150, 10),
+                       test::random_spd_dominant(3000, 8, 11)};
+  constexpr size_t ncases = sizeof(cases) / sizeof(cases[0]);
+  const util::span<const Csr> cs(cases, ncases);
+  util::Vector<double> rhs[ncases];
+  for (size_t k = 0; k < ncases; k++) {
+    rhs[k] = random_vector(cases[k].n * 3, uint64_t(cases[k].n));
+  }
+
+  const Digests serial = golden_digests(cs, rhs, amd_options());
+  test_assert(serial.max_front >= 256);
+  test_assert(check_digests(serial, "default"));
+
+  for (const int32_t threads : {1, 2, 8}) {
+    const Digests d = golden_digests(cs, rhs, parallel_options(threads));
+    test_assert(d.max_tasks > 8);
+    char name[32];
+    snprintf(name, sizeof(name), "%d threads", int(threads));
+    test_assert(check_digests(d, name));
+  }
+  {
+    solve::SupernodalOptions o = parallel_options(3);
+    o.task_min_work = int64_t(1) << 40;
+    const Digests d = golden_digests(cs, rhs, o);
+    test_assert(d.max_tasks == 1);
+    test_assert(check_digests(d, "one task, chunked"));
+  }
+
+  /* From inside a pool task, everything runs serially. */
+  Digests in_task[2];
+  task::parallel_for_dynamic(2, 2, [&](int, int i) {
+    in_task[i] = golden_digests(cs, rhs, parallel_options(4));
+  });
+  test_assert(check_digests(in_task[0], "in a pool task") &&
+              check_digests(in_task[1], "in a pool task"));
+
+  /* The caller's rounding mode, and on x86 flush-to-zero and
+   * denormals-are-zero, don't reach the factorization. */
+  {
+    const int round = std::fegetround();
+    std::fesetround(FE_UPWARD);
+#if defined(LITESTL_FPENV_MXCSR)
+    const unsigned csr = _mm_getcsr();
+    _mm_setcsr(csr | 0x8040u);
+#endif
+    const Digests d = golden_digests(cs, rhs, parallel_options(2));
+#if defined(LITESTL_FPENV_MXCSR)
+    _mm_setcsr(csr);
+#endif
+    std::fesetround(round);
+    test_assert(check_digests(d, "caller's FP environment changed"));
+  }
+}
+
+/* Subnormal values: the caller's FTZ and DAZ would flush them. */
+void test_subnormal()
+{
+  Csr a = dense_spd(40, 12);
+  int32_t subnormal = 0;
+  for (double &v : a.vals) {
+    v = std::ldexp(v, -1030);
+    subnormal += v != 0.0 && std::fabs(v) < 0x1p-1022;
+  }
+  test_assert(subnormal > 0);
+  SupernodalLdlt f(parallel_options(2));
+  test_assert(f.compute(a.view()) == Status::Ok);
+  util::Vector<double> d0, l0;
+  for (double v : f.d()) {
+    d0.append(v);
+  }
+  for (double v : f.l_values()) {
+    l0.append(v);
+  }
+#if defined(LITESTL_FPENV_MXCSR)
+  const unsigned csr = _mm_getcsr();
+  _mm_setcsr(csr | 0x8040u);
+  const Status st = f.factorize(a.view());
+  _mm_setcsr(csr);
+  test_assert(st == Status::Ok);
+  test_assert(memcmp(f.d().data(), d0.data(), sizeof(double) * d0.size()) == 0);
+  test_assert(memcmp(f.l_values().data(), l0.data(), sizeof(double) * l0.size()) == 0);
+#endif
 }
 
 } // namespace
@@ -331,5 +464,7 @@ int main()
   test_linear_solver();
   printf("golden\n");
   test_golden();
+  printf("subnormal\n");
+  test_subnormal();
   return test_end();
 }

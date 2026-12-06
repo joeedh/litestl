@@ -3,6 +3,10 @@
 
 #include "supernodal.h"
 
+#include "../platform/cpu.h"
+#include "../util/task.h"
+
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
@@ -20,6 +24,8 @@ using util::Vector;
  * bits. */
 constexpr int32_t kMr = 8;
 constexpr int32_t kNr = 4;
+/* Row chunks of kMr rows are also whole kNr blocks. */
+static_assert(kMr % kNr == 0);
 
 /* A front: its own w columns are L's block (m × w, column-major), the rest
  * the packed r × r update matrix. */
@@ -46,19 +52,38 @@ struct BadPivot {
   double value = 0.0, threshold = 0.0;
 };
 
+/* How factor_front splits trailing updates across threads. */
+struct Chunking {
+  int32_t workers = 1;
+  int64_t min_work = 0;
+  int32_t blocks = 1; /* kNr-column blocks per chunk */
+  int32_t rows = kMr;  /* rows per chunk of a panel, a multiple of kMr */
+  /* Each parallel worker's row buffer (2 * rows * kPanelWidth doubles). */
+  double *rowbufs = nullptr;
+  size_t rowbuf_size = 0;
+};
+
+/* Per-worker panel buffers. */
+struct PanelBuffers {
+  double *wcol, *lpack, *wpack, *rowbuf;
+};
+
 /* C −= L Wᵀ on the lower triangle of the front's rows and columns from k1,
- * for the panel's nb columns: lpack holds L's rows from k1 in kMr-row
- * blocks, wpack W's (= L D, unrounded) in kNr-row blocks, both interleaved by
- * panel column. */
+ * for the panel's nb columns, in the kNr-column blocks [jb0, jb1): lpack
+ * holds L's rows from k1 in kMr-row blocks, wpack W's (= L D, unrounded) in
+ * kNr-row blocks, both interleaved by panel column. Each block writes only its
+ * own columns. */
 void trailing_update(const Front &f,
                      int64_t k1,
                      int32_t nb,
                      const double *lpack,
-                     const double *wpack)
+                     const double *wpack,
+                     int64_t jb0,
+                     int64_t jb1)
 {
   const int64_t t_rows = f.m - k1;
-  const int64_t nib = (t_rows + kMr - 1) / kMr, njb = (t_rows + kNr - 1) / kNr;
-  for (int64_t jb = 0; jb < njb; jb++) {
+  const int64_t nib = (t_rows + kMr - 1) / kMr;
+  for (int64_t jb = jb0; jb < jb1; jb++) {
     const int64_t j0 = jb * kNr;
     const double *wp = wpack + jb * nb * kNr;
     double *cols[kNr];
@@ -102,9 +127,8 @@ BadPivot factor_front(const Front &f,
                       const double *diag_ref,
                       double pivot_rel,
                       double floor,
-                      Vector<double> &wcol,
-                      Vector<double> &lpack,
-                      Vector<double> &wpack)
+                      const PanelBuffers &buf,
+                      const Chunking &chunking)
 {
   const int64_t m = f.m;
   double *bl = f.bl;
@@ -113,8 +137,8 @@ BadPivot factor_front(const Front &f,
                            ? k0 + SupernodalLdlt::kPanelWidth
                            : f.w;
     const int32_t nb = k1 - k0;
-    /* The panel, column by column. wcol keeps each column's unscaled
-     * entries (W = L D). */
+    /* The panel's diagonal block, column by column. wcol keeps each column's
+     * unscaled entries (W = L D). */
     for (int32_t k = k0; k < k1; k++) {
       double *lk = bl + k * m;
       const double dk = lk[k];
@@ -134,39 +158,96 @@ BadPivot factor_front(const Front &f,
       if (bad != Status::Ok) {
         return {bad, k, dk, threshold};
       }
-      double *wk = wcol.data() + int64_t(k - k0) * m;
-      for (int64_t i = k + 1; i < m; i++) {
+      double *wk = buf.wcol + int64_t(k - k0) * m;
+      for (int64_t i = k + 1; i < k1; i++) {
         wk[i] = lk[i];
         lk[i] = lk[i] / dk;
       }
       for (int32_t j = k + 1; j < k1; j++) {
         const double wj = wk[j];
         double *lj = bl + int64_t(j) * m;
-        for (int64_t i = j; i < m; i++) {
+        for (int64_t i = j; i < k1; i++) {
           lj[i] -= lk[i] * wj;
         }
       }
     }
-    /* The rest of the front, from the panel's L and W. */
     const int64_t t_rows = m - k1;
     if (t_rows == 0) {
       continue;
     }
+    /* The panel's rows below it, in row blocks: each entry gets the same
+     * operations in the same order as column by column. Then they are packed
+     * for the trailing update (padded with zeros to whole tiles). */
     const int64_t nib = (t_rows + kMr - 1) / kMr, njb = (t_rows + kNr - 1) / kNr;
-    double *lp = lpack.data(), *wp = wpack.data();
-    for (int64_t t = 0; t < nib * kMr; t++) {
-      double *dst = lp + (t / kMr) * nb * kMr + t % kMr;
+    double *lp = buf.lpack, *wp = buf.wpack;
+    /* Rows [k1 + t0, k1 + t1) of the panel, in a private copy (x: L, y: W,
+     * column-major with leading dimension chunking.rows) so that blocks
+     * written in parallel share no cache line but at their ends. */
+    auto below = [&](int64_t t0, int64_t t1, double *x) {
+      const int64_t ld = chunking.rows;
+      double *y = x + ld * nb;
+      const int64_t rr = std::max<int64_t>(0, std::min(t1, t_rows) - t0);
       for (int32_t kk = 0; kk < nb; kk++) {
-        dst[kk * kMr] = t < t_rows ? bl[k1 + t + int64_t(k0 + kk) * m] : 0.0;
+        memcpy(x + kk * ld, bl + k1 + t0 + int64_t(k0 + kk) * m, sizeof(double) * size_t(rr));
+      }
+      for (int32_t k = k0; k < k1; k++) {
+        double *xk = x + (k - k0) * ld, *yk = y + (k - k0) * ld;
+        const double *wk = buf.wcol + int64_t(k - k0) * m;
+        const double dk = d[k];
+        for (int64_t i = 0; i < rr; i++) {
+          yk[i] = xk[i];
+          xk[i] = xk[i] / dk;
+        }
+        for (int32_t j = k + 1; j < k1; j++) {
+          const double wj = wk[j];
+          double *xj = x + (j - k0) * ld;
+          for (int64_t i = 0; i < rr; i++) {
+            xj[i] -= xk[i] * wj;
+          }
+        }
+      }
+      for (int32_t kk = 0; kk < nb; kk++) {
+        memcpy(bl + k1 + t0 + int64_t(k0 + kk) * m, x + kk * ld, sizeof(double) * size_t(rr));
+      }
+      for (int64_t t = t0; t < t1; t++) {
+        double *dst = lp + (t / kMr) * nb * kMr + t % kMr;
+        for (int32_t kk = 0; kk < nb; kk++) {
+          dst[kk * kMr] = t < t_rows ? x[kk * ld + (t - t0)] : 0.0;
+        }
+      }
+      for (int64_t t = t0; t < std::min(t1, njb * kNr); t++) {
+        double *dst = wp + (t / kNr) * nb * kNr + t % kNr;
+        for (int32_t kk = 0; kk < nb; kk++) {
+          dst[kk * kNr] = t < t_rows ? y[kk * ld + (t - t0)] : 0.0;
+        }
+      }
+    };
+    const bool split = chunking.workers > 1 && t_rows * t_rows / 2 * nb >= chunking.min_work;
+    const int64_t nrc = (nib * kMr + chunking.rows - 1) / chunking.rows;
+    if (split) {
+      task::parallel_for_dynamic(int(nrc), chunking.workers, [&](int w, int c) {
+        platform::ScopedDefaultFpEnv fp;
+        const int64_t t0 = int64_t(c) * chunking.rows;
+        below(t0, std::min(nib * kMr, t0 + chunking.rows), chunking.rowbufs + chunking.rowbuf_size * size_t(w));
+      });
+    }
+    else {
+      for (int64_t c = 0; c < nrc; c++) {
+        const int64_t t0 = c * chunking.rows;
+        below(t0, std::min(nib * kMr, t0 + chunking.rows), buf.rowbuf);
       }
     }
-    for (int64_t t = 0; t < njb * kNr; t++) {
-      double *dst = wp + (t / kNr) * nb * kNr + t % kNr;
-      for (int32_t kk = 0; kk < nb; kk++) {
-        dst[kk * kNr] = t < t_rows ? wcol[int64_t(kk) * m + k1 + t] : 0.0;
-      }
+    if (split) {
+      const int64_t nchunks = (njb + chunking.blocks - 1) / chunking.blocks;
+      task::parallel_for_dynamic(int(nchunks), chunking.workers, [&](int, int c) {
+        platform::ScopedDefaultFpEnv fp;
+        const int64_t jb0 = int64_t(c) * chunking.blocks;
+        trailing_update(f, k1, nb, lp, wp, jb0, std::min(njb, jb0 + chunking.blocks));
+      });
     }
-    trailing_update(f, k1, nb, lp, wp);
+    else {
+      trailing_update(f, k1, nb, lp, wp, 0, njb);
+    }
   }
   return {};
 }
@@ -211,9 +292,14 @@ Status SupernodalLdlt::analyze(const CsrView &a)
     case Ordering::Auto:
       detail::amd_order_checked(pat, perm, options_.amd, &info_.amd);
       break;
-    case Ordering::NestedDissection:
-      detail::nd_order_checked(pat, perm, options_.nd, &info_.nd);
+    case Ordering::NestedDissection: {
+      NdOptions nd = options_.nd;
+      if (options_.max_threads > 0 && (nd.max_threads <= 0 || nd.max_threads > options_.max_threads)) {
+        nd.max_threads = options_.max_threads;
+      }
+      detail::nd_order_checked(pat, perm, nd, &info_.nd);
       break;
+    }
     case Ordering::Natural:
       perm.resize(size_t(a.n));
       for (int32_t i = 0; i < a.n; i++) {
@@ -240,6 +326,7 @@ Status SupernodalLdlt::analyze_ordered(const CsrView &a, util::span<const int32_
 {
   SupernodalAnalyzeOptions ao;
   ao.drop_zeros = options_.drop_zeros;
+  ao.task_min_work = options_.task_min_work;
   /* The factor dominates memory: release the old one first. */
   lx_.clear_and_contract();
   arena_.clear_and_contract();
@@ -276,6 +363,20 @@ Status SupernodalLdlt::analyze_ordered(const CsrView &a, util::span<const int32_
   lx_.resize<false>(nl);
   arena_.reserve_exact(size_t(sym_.arena_size));
   arena_.resize<false>(size_t(sym_.arena_size));
+  /* Tasks by decreasing work (ties: index), for balance. */
+  task_order_.resize(size_t(sym_.ntasks));
+  Vector<int64_t> task_work;
+  task_work.resize(size_t(sym_.ntasks));
+  for (int32_t t = 0; t < sym_.ntasks; t++) {
+    task_order_[t] = t;
+    task_work[t] = 0;
+    for (int32_t q = sym_.task_ptr[t]; q < sym_.task_ptr[t + 1]; q++) {
+      task_work[t] += sym_.sn_work[sym_.sched[q]];
+    }
+  }
+  std::sort(task_order_.data(), task_order_.data() + task_order_.size(), [&](int32_t x, int32_t y) {
+    return task_work[x] != task_work[y] ? task_work[x] > task_work[y] : x < y;
+  });
   d_.resize<false>(size_t(n));
   const size_t nb = size_t(kPanelWidth);
   const size_t rows = size_t(max_front_);
@@ -304,6 +405,7 @@ bool SupernodalLdlt::same_pattern(const CsrView &a) const
 
 Status SupernodalLdlt::factorize(const CsrView &a, double shift_rel)
 {
+  platform::ScopedDefaultFpEnv fp;
   factor_status_ = Status::InvalidInput;
   const AmdInfo amd = info_.amd;
   const NdInfo nd = info_.nd;
@@ -362,23 +464,55 @@ Status SupernodalLdlt::factorize(const CsrView &a, double shift_rel)
     diag_ref[k] = std::fabs((p >= 0 ? vals[p] : 0.0) + shift);
   }
 
+  /* Workers, their task scratch (after the top arena) and panel buffers. */
+  const int32_t threads = task::parallel_worker_count(options_.max_threads);
+  const int32_t task_workers = std::max(1, std::min(threads, s.ntasks));
+  const int64_t arena_need = s.top_arena + int64_t(task_workers) * s.task_arena;
+  if (int64_t(arena_.size()) < arena_need) {
+    arena_.clear_and_contract();
+    arena_.reserve_exact(size_t(arena_need));
+    arena_.resize<false>(size_t(arena_need));
+  }
+  const size_t nb = size_t(kPanelWidth), rows = size_t(max_front_);
+  const size_t wsize = nb * rows, lsize = nb * (rows + kMr), psize = nb * (rows + kNr);
+  const size_t nbuf = size_t(std::max(task_workers, 1));
+  if (wcol_.size() < wsize * nbuf) {
+    wcol_.resize<false>(wsize * nbuf);
+    lpack_.resize<false>(lsize * nbuf);
+    wpack_.resize<false>(psize * nbuf);
+  }
+  Chunking chunked;
+  chunked.workers = threads;
+  chunked.min_work = options_.chunk_min_work;
+  chunked.blocks = std::max(1, (options_.chunk_columns + kNr - 1) / kNr);
+  chunked.rows = std::max(kMr, (2 * options_.chunk_columns + kMr - 1) / kMr * kMr);
+  chunked.rowbuf_size = 2 * size_t(chunked.rows) * nb;
+  if (rowbuf_.size() < chunked.rowbuf_size * size_t(threads)) {
+    rowbuf_.resize<false>(chunked.rowbuf_size * size_t(threads));
+  }
+  chunked.rowbufs = rowbuf_.data();
+  Chunking serial = chunked;
+  serial.workers = 1;
+  auto buffers = [&](int32_t w) {
+    return PanelBuffers{wcol_.data() + wsize * size_t(w),
+                        lpack_.data() + lsize * size_t(w),
+                        wpack_.data() + psize * size_t(w),
+                        rowbuf_.data() + chunked.rowbuf_size * size_t(w)};
+  };
+
   double *lx = lx_.data();
   double *arena = arena_.data();
-  /* The first bad pivot by elimination index. Supernodes after it are
-   * skipped; those before it don't depend on it (their descendants all come
-   * earlier still), so the result is a column-by-column factorization's. */
-  BadPivot first;
-  int32_t first_k = INT32_MAX;
-  for (int32_t q = 0; q < s.nsuper; q++) {
-    const int32_t sn = s.sched[q];
+  /* Assembles and factors supernode sn, whose task's scratch (if any) is at
+   * scratch. */
+  auto factor_supernode = [&](int32_t sn,
+                              double *scratch,
+                              const PanelBuffers &buf,
+                              const Chunking &chunking) -> BadPivot {
     const int32_t f0 = s.sn_first[sn];
-    if (f0 > first_k) {
-      continue;
-    }
     const int32_t w = s.width(sn), r = s.rows_below(sn);
     const int64_t m = int64_t(w) + r;
-    const int64_t base = s.in_scratch[sn] ? s.top_arena : 0;
-    Front fr{lx + s.l_offset[sn], arena + base + s.u_work[sn], m, w, r};
+    double *base = s.in_scratch[sn] ? scratch : arena;
+    Front fr{lx + s.l_offset[sn], base + s.u_work[sn], m, w, r};
     const int64_t usize = SupernodalSymbolic::packed_size(r);
     memset(fr.bl, 0, sizeof(double) * size_t(m * w));
     memset(fr.u, 0, sizeof(double) * size_t(usize));
@@ -389,35 +523,91 @@ Status SupernodalLdlt::factorize(const CsrView &a, double shift_rel)
     for (int64_t k = 0; k < w; k++) {
       fr.bl[k + k * m] += shift;
     }
+    /* Children in order; within a child, each column adds to its own
+     * column of the front, so large children are split by columns. */
     for (int32_t c = s.sn_child_ptr[sn]; c < s.sn_child_ptr[sn + 1]; c++) {
       const int32_t ch = s.sn_child[c];
       const int64_t rc = s.rows_below(ch);
-      const double *uc = arena + (s.in_scratch[ch] ? s.top_arena : 0) + s.u_offset[ch];
+      const double *uc = (s.in_scratch[ch] ? scratch : arena) + s.u_offset[ch];
       const int32_t *map = s.ea_map.data() + s.sn_row_ptr[ch];
-      for (int64_t y = 0; y < rc; y++) {
-        const int64_t py = map[y];
-        double *cy = fr.col(py);
-        const double *src = uc + SupernodalSymbolic::packed_index(rc, y, y);
-        for (int64_t x = y; x < rc; x++) {
-          cy[map[x] - py] += src[x - y];
+      auto extend_add = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; y++) {
+          const int64_t py = map[y];
+          double *cy = fr.col(py);
+          const double *src = uc + SupernodalSymbolic::packed_index(rc, y, y);
+          for (int64_t x = y; x < rc; x++) {
+            cy[map[x] - py] += src[x - y];
+          }
         }
+      };
+      if (chunking.workers > 1 &&
+          SupernodalSymbolic::packed_size(rc) * 16 >= chunking.min_work)
+      {
+        const int64_t cols = int64_t(chunking.blocks) * kNr;
+        task::parallel_for_dynamic(int((rc + cols - 1) / cols), chunking.workers, [&](int, int q) {
+          platform::ScopedDefaultFpEnv fp;
+          extend_add(q * cols, std::min(rc, (q + 1) * cols));
+        });
+      }
+      else {
+        extend_add(0, rc);
       }
     }
-    const BadPivot bad =
-        factor_front(fr, d_.data() + f0, diag_ref.data() + f0, pivot_rel, floor, wcol_,
-                     lpack_, wpack_);
+    BadPivot bad = factor_front(
+        fr, d_.data() + f0, diag_ref.data() + f0, pivot_rel, floor, buf, chunking);
     if (bad.status != Status::Ok) {
-      if (f0 + bad.column < first_k) {
-        first_k = f0 + bad.column;
-        first = bad;
-      }
-      continue;
+      bad.column += f0;
+      return bad;
     }
     /* Down over the consumed children. */
     const double *from = fr.u;
-    double *to = arena + base + s.u_offset[sn];
+    double *to = base + s.u_offset[sn];
     if (to != from && usize > 0) {
       memmove(to, from, sizeof(double) * size_t(usize));
+    }
+    return bad;
+  };
+
+  /* The tasks, on any worker. A task stops at its first bad pivot: its later
+   * supernodes come later in elimination order. */
+  Vector<BadPivot> task_bad;
+  task_bad.resize(size_t(s.ntasks));
+  task::parallel_for_dynamic(s.ntasks, task_workers, [&](int wk, int i) {
+    platform::ScopedDefaultFpEnv fp;
+    const int32_t t = task_order_[i];
+    double *scratch = arena + s.top_arena + int64_t(wk) * s.task_arena;
+    const PanelBuffers buf = buffers(wk);
+    task_bad[t] = BadPivot{};
+    for (int32_t q = s.task_ptr[t]; q < s.task_ptr[t + 1]; q++) {
+      const BadPivot bad =
+          factor_supernode(s.sched[q], scratch, buf, s.ntasks == 1 ? chunked : serial);
+      if (bad.status != Status::Ok) {
+        task_bad[t] = bad;
+        break;
+      }
+    }
+  });
+  /* The first bad pivot by elimination index. Top fronts after it are
+   * skipped; those before it don't depend on it (their descendants all come
+   * earlier still), so the result is a column-by-column factorization's. */
+  BadPivot first;
+  int32_t first_k = INT32_MAX;
+  for (const BadPivot &bad : task_bad) {
+    if (bad.status != Status::Ok && bad.column < first_k) {
+      first_k = bad.column;
+      first = bad;
+    }
+  }
+  const PanelBuffers buf0 = buffers(0);
+  for (int32_t q = s.ntasks > 0 ? s.task_ptr[s.ntasks] : 0; q < s.nsuper; q++) {
+    const int32_t sn = s.sched[q];
+    if (s.sn_first[sn] > first_k) {
+      continue;
+    }
+    const BadPivot bad = factor_supernode(sn, nullptr, buf0, chunked);
+    if (bad.status != Status::Ok && bad.column < first_k) {
+      first_k = bad.column;
+      first = bad;
     }
   }
   if (first.status != Status::Ok) {
@@ -512,6 +702,7 @@ Status SupernodalLdlt::solve(util::span<const double> b,
                              util::span<double> x,
                              int32_t nrhs) const
 {
+  platform::ScopedDefaultFpEnv fp;
   const int32_t n = sym_.n;
   const size_t total = size_t(n) * size_t(nrhs > 0 ? nrhs : 0);
   auto zero_x = [&]() {
@@ -573,6 +764,7 @@ Status SupernodalLdlt::solve(util::span<const double> b,
 
 double SupernodalLdlt::inverse_norm1_estimate() const
 {
+  platform::ScopedDefaultFpEnv fp;
   if (factor_status_ != Status::Ok) {
     return -1.0;
   }

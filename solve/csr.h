@@ -54,7 +54,7 @@ enum class PatternError : uint8_t {
 
 const char *pattern_error_name(PatternError e);
 
-/** Checks the structural requirements above. O(nnz log(row length)). */
+/** Checks the structural requirements above. O(nnz). */
 PatternError check_pattern(const CsrView &a);
 
 /** y = A x for the symmetric matrix A (either storage). Serial, so the

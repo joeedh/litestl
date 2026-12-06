@@ -438,6 +438,49 @@ void test_statuses()
     test_assert(ldlt.analyze(lower.view()) == Status::InvalidInput);
     test_assert(ldlt.info().pattern_error == solve::PatternError::LowerEntry);
 
+    /* check_pattern's symmetry check against a dense one, on random
+     * patterns with an entry or two dropped or added. */
+    {
+      test::SplitMix64 rng(0x5eed);
+      test::FailureLog log("check_pattern");
+      for (int32_t c = 0; c < 2000; c++) {
+        const int32_t n = int32_t(rng.range(1, 9));
+        util::Vector<uint8_t> d;
+        d.resize(size_t(n * n));
+        for (int32_t i = 0; i < n; i++) {
+          for (int32_t j = 0; j <= i; j++) {
+            const uint8_t e = i == j || rng.below(3) == 0;
+            d[i * n + j] = d[j * n + i] = e;
+          }
+        }
+        const int32_t flips = int32_t(rng.range(0, 2));
+        for (int32_t f = 0; f < flips; f++) {
+          const size_t k = rng.below(uint64_t(n * n));
+          d[k] ^= 1;
+        }
+        bool sym = true;
+        Csr m;
+        m.n = n;
+        m.row_ptr.append(0);
+        for (int32_t i = 0; i < n; i++) {
+          for (int32_t j = 0; j < n; j++) {
+            sym &= d[i * n + j] == d[j * n + i];
+            if (d[i * n + j]) {
+              m.cols.append(j);
+              m.vals.append(1.0);
+            }
+          }
+          m.row_ptr.append(int32_t(m.cols.size()));
+        }
+        const solve::PatternError want =
+            sym ? solve::PatternError::None : solve::PatternError::NotSymmetric;
+        log.count_case();
+        log.check(solve::check_pattern(m.view()) == want,
+                  [&] { fprintf(stderr, "case %d, n %d", c, n); });
+      }
+      log.finish();
+    }
+
     util::Vector<int32_t> perm;
     for (int32_t i = 0; i < a.n; i++) {
       perm.append(i);

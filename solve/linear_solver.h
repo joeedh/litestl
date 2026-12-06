@@ -6,6 +6,7 @@
 
 #include "csr.h"
 #include "ldlt.h"
+#include "supernodal.h"
 
 #include "../util/span.h"
 
@@ -53,6 +54,37 @@ public:
 
 private:
   Ldlt ldlt_;
+};
+
+/** The supernodal multifrontal LDLᵀ (supernodal.h): the same statuses and
+ * determinism as LdltSolver. Pass it as SolveOptions::linear_solver. */
+class SupernodalSolver final : public LinearSolver {
+public:
+  explicit SupernodalSolver(const SupernodalOptions &options = {}) : ldlt_(options) {}
+
+  const char *name() const override
+  {
+    return "supernodal";
+  }
+  Status analyze(const CsrView &a) override
+  {
+    return ldlt_.analyze(a);
+  }
+  Status factorize(const CsrView &a, double shift_rel) override
+  {
+    return ldlt_.factorize(a, shift_rel);
+  }
+  Status solve(util::span<const double> b, util::span<double> x) const override
+  {
+    return ldlt_.solve(b, x, 1);
+  }
+  const SupernodalLdlt &ldlt() const
+  {
+    return ldlt_;
+  }
+
+private:
+  SupernodalLdlt ldlt_;
 };
 
 } // namespace litestl::solve

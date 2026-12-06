@@ -209,6 +209,7 @@ struct SupernodalOptions {
  */
 class SupernodalLdlt {
 public:
+  using Options = SupernodalOptions;
   static constexpr int32_t kPanelWidth = 64;
 
   SupernodalLdlt() = default;

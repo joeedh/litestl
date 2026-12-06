@@ -1,9 +1,10 @@
-/* solve::Ldlt and solve::amd_order: backward error, agreement with Eigen's
- * SimplicialLDLT, statuses, multiple right-hand sides, refactorization, AMD's
- * permutations, and a determinism golden. The larger matrices are in
- * test_solve_ldlt_large (label `long`). */
+/* solve::Ldlt, solve::SupernodalLdlt and solve::amd_order: backward error,
+ * agreement with Eigen's SimplicialLDLT, statuses, multiple right-hand sides,
+ * refactorization, AMD's permutations, and a determinism golden. The larger
+ * matrices are in test_solve_ldlt_large (label `long`). */
 
 #include "../solve/ldlt.h"
+#include "../solve/supernodal.h"
 #include "../util/hash128.h"
 #include "../util/task.h"
 
@@ -141,7 +142,41 @@ void hash_factor(hash::Hasher128 &h, const solve::Ldlt &f)
   }
 }
 
-void test_backward_error()
+bool same_factor(const solve::SupernodalLdlt &x, const solve::SupernodalLdlt &y)
+{
+  return same_bits(x.permutation(), y.permutation()) && same_bits(x.l_values(), y.l_values()) &&
+         same_bits(x.d(), y.d());
+}
+
+/* L's true entries below the diagonal. */
+int64_t true_nnz_l(const solve::Ldlt &f)
+{
+  return f.nnz_l();
+}
+int64_t true_nnz_l(const solve::SupernodalLdlt &f)
+{
+  return f.nnz_l_structural();
+}
+
+/* The failing pivot is row r of A, at its place in permutation(). */
+template <typename F> bool pivot_is_row(const F &f, int32_t r)
+{
+  const int32_t k = f.info().pivot;
+  return f.info().pivot_row == r && k >= 0 && k < f.size() && f.permutation()[k] == r;
+}
+
+/* d for row r of A. */
+template <typename F> double d_of_row(const F &f, int32_t r)
+{
+  for (int32_t k = 0; k < f.size(); k++) {
+    if (f.permutation()[k] == r) {
+      return f.d()[k];
+    }
+  }
+  return NAN;
+}
+
+template <typename F> void test_backward_error()
 {
   test::FailureLog log("backward error <= 2^-40");
   double worst = 0.0;
@@ -150,7 +185,7 @@ void test_backward_error()
     const Csr *variants[2] = {&m.a, nullptr};
     for (const Csr *a : variants) {
       const Csr &mat = a ? *a : upper;
-      solve::Ldlt ldlt;
+      F ldlt;
       log.count_case();
       const Status s = ldlt.compute(mat.view());
       if (!log.check(s == Status::Ok, [&] { fprintf(stderr, "%s: %s", m.name, solve::status_name(s)); })) {
@@ -171,10 +206,10 @@ void test_backward_error()
   log.finish();
 }
 
-void test_upper_matches_full()
+template <typename F> void test_upper_matches_full()
 {
   for (const Named &m : suite()) {
-    solve::Ldlt full, upper;
+    F full, upper;
     const Csr u = test::upper_of(m.a);
     test_assert(full.compute(m.a.view()) == Status::Ok);
     test_assert(upper.compute(u.view()) == Status::Ok);
@@ -182,13 +217,13 @@ void test_upper_matches_full()
   }
 }
 
-void test_vs_eigen()
+template <typename F> void test_vs_eigen()
 {
   test::FailureLog log("agreement with Eigen SimplicialLDLT within c κ̂ ε");
   double worst_ratio = 0.0;
   for (const Named &m : suite()) {
     log.count_case();
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(m.a.view()) == Status::Ok);
     const util::Vector<double> b = random_vector(m.a.n, 12);
     util::Vector<double> x;
@@ -226,21 +261,21 @@ void test_vs_eigen()
 
     /* Given Eigen's ordering, the symbolic analysis must match Eigen's. */
     const util::Vector<int32_t> eperm = test::eigen_amd_perm(ea);
-    solve::Ldlt same_order;
+    F same_order;
     test_assert(same_order.analyze(m.a.view(), {eperm.data(), eperm.size()}) == Status::Ok);
-    test_assert(same_order.nnz_l() == test::eigen_nnz_l(eldlt));
+    test_assert(true_nnz_l(same_order) == test::eigen_nnz_l(eldlt));
   }
   printf("  worst agreement %.3g κ̂ε (bound %g)\n", worst_ratio, kAgreeC);
   log.finish();
 }
 
 /* The estimate is a lower bound on ‖A⁻¹‖₁, and within a factor 3 here. */
-void test_condition_estimate()
+template <typename F> void test_condition_estimate()
 {
   for (uint64_t seed = 0; seed < 6; seed++) {
     const Csr a = seed < 3 ? test::random_spd_dominant(60, 6, 100 + seed) :
                              test::random_spd_gram(60, 1e-4, 100 + seed);
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(a.view()) == Status::Ok);
     util::Vector<double> e, col;
     e.resize(size_t(a.n));
@@ -265,12 +300,12 @@ void test_condition_estimate()
 }
 
 /* On a flat grid the conformal map is the identity, and LSCM must find it. */
-void test_flat_lscm_is_identity()
+template <typename F> void test_flat_lscm_is_identity()
 {
   const test::Mesh g = test::make_grid(20, 15, 0.3, 0.0, 9);
   const test::System sys = test::lscm_system(g);
   const test::Pinned pins = test::pin_vertices(g, {0, g.nx});
-  solve::Ldlt ldlt;
+  F ldlt;
   test_assert(ldlt.compute(sys.a.view()) == Status::Ok);
   util::Vector<double> x;
   x.resize(size_t(sys.a.n));
@@ -307,7 +342,7 @@ Csr from_dense(int32_t n, const double *m)
   return test::csr_from_triplets(n, t);
 }
 
-void expect_zero_solution(const solve::Ldlt &ldlt, int32_t n, Status expect)
+template <typename F> void expect_zero_solution(const F &ldlt, int32_t n, Status expect)
 {
   util::Vector<double> b, x;
   b.resize(size_t(n));
@@ -320,25 +355,25 @@ void expect_zero_solution(const solve::Ldlt &ldlt, int32_t n, Status expect)
   test_assert(all_zero(x));
 }
 
-void test_statuses()
+template <typename F> void test_statuses()
 {
-  solve::LdltOptions natural;
+  typename F::Options natural;
   natural.ordering = solve::Ordering::Natural;
 
   /* A zero pivot. */
   {
     const double m[] = {1, 0, 0, 0, 0, 0, 0, 0, 1};
     const Csr a = from_dense(3, m);
-    solve::Ldlt ldlt(natural);
+    F ldlt(natural);
     test_assert(ldlt.compute(a.view()) == Status::Singular);
-    test_assert(ldlt.info().pivot == 1 && ldlt.info().pivot_row == 1);
+    test_assert(pivot_is_row(ldlt, 1));
     expect_zero_solution(ldlt, 3, Status::Singular);
   }
   /* A pivot that is 0 only up to rounding: an unpinned Laplacian. Then the
    * regularization hook makes it factorizable. */
   {
     const test::System sys = test::laplacian_system(test::make_grid(9, 8, 0.3, 0.4, 21), false);
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(sys.a.view()) == Status::Singular);
     test_assert(std::fabs(ldlt.info().pivot_value) <= ldlt.info().threshold);
     expect_zero_solution(ldlt, sys.a.n, Status::Singular);
@@ -358,14 +393,14 @@ void test_statuses()
   {
     const double m[] = {0, 0, 0, 0};
     const Csr a = from_dense(2, m);
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(a.view()) == Status::Singular);
   }
   /* Indefinite: a negative pivot, directly and after elimination. */
   {
     const double m[] = {2, 0, 0, -1};
     const Csr a = from_dense(2, m);
-    solve::Ldlt ldlt(natural);
+    F ldlt(natural);
     test_assert(ldlt.compute(a.view()) == Status::Indefinite);
     test_assert(ldlt.info().pivot_row == 1 && ldlt.info().pivot_value == -1.0);
     expect_zero_solution(ldlt, 2, Status::Indefinite);
@@ -377,13 +412,13 @@ void test_statuses()
   {
     Csr a = test::random_spd_dominant(300, 6, 22);
     a.vals[a.find(77, 77)] = -50.0;
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(a.view()) == Status::Indefinite);
   }
   /* NotFinite: NaN or infinity in the matrix or the right-hand side. */
   {
     Csr a = test::random_spd_dominant(200, 6, 23);
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(a.view()) == Status::Ok);
     const int32_t off = a.row_ptr[10] + (a.cols[a.row_ptr[10]] == 10 ? 1 : 0);
     const double keep = a.vals[off];
@@ -414,7 +449,7 @@ void test_statuses()
   /* InvalidInput. */
   {
     const Csr a = test::random_spd_dominant(40, 6, 24);
-    solve::Ldlt ldlt;
+    F ldlt;
     expect_zero_solution(ldlt, a.n, Status::InvalidInput); /* nothing factored */
     test_assert(ldlt.factorize(a.view()) == Status::InvalidInput); /* not analyzed */
 
@@ -505,7 +540,7 @@ void test_statuses()
   /* Sizes 0 and 1. */
   {
     const Csr empty = from_dense(0, nullptr);
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(empty.view()) == Status::Ok);
     test_assert(ldlt.solve({}, {}) == Status::Ok);
     const double one[] = {4.0};
@@ -520,29 +555,29 @@ void test_statuses()
  * on a matrix whose diagonal spans many orders of magnitude is accepted, where
  * a threshold relative to max_i |a_ii| alone rejected it. pivot_floor_rel =
  * pivot_rel gives that older rule back. */
-void test_pivot_rule()
+template <typename F> void test_pivot_rule()
 {
-  solve::LdltOptions natural;
+  typename F::Options natural;
   natural.ordering = solve::Ordering::Natural;
-  solve::LdltOptions old_rule = natural;
+  typename F::Options old_rule = natural;
   old_rule.pivot_floor_rel = old_rule.pivot_rel;
 
   /* Pivots 1.8e12, 4 and 4 − 3.2²/4 = 1.44, below 2⁻⁴⁰ · 1.8e12 ≈ 1.64. */
   {
     const double m[] = {1.8e12, 0, 0, 0, 4, 3.2, 0, 3.2, 4};
     const Csr a = from_dense(3, m);
-    solve::Ldlt ldlt(natural);
+    F ldlt(natural);
     test_assert(ldlt.compute(a.view()) == Status::Ok);
-    test_assert(ldlt.d()[2] <= 0x1p-40 * 1.8e12);
+    test_assert(d_of_row(ldlt, 2) <= 0x1p-40 * 1.8e12);
     test_assert(ldlt.info().threshold == 0x1p-60 * 1.8e12);
     const double b[] = {1.8e12, 7.2, 7.2};
     double x[3];
     test_assert(ldlt.solve({b, 3}, {x, 3}) == Status::Ok);
     test_assert(backward_error(a, x, b) <= kBackwardBound);
 
-    solve::Ldlt old(old_rule);
+    F old(old_rule);
     test_assert(old.compute(a.view()) == Status::Singular);
-    test_assert(old.info().pivot == 2 && old.info().threshold == 0x1p-40 * 1.8e12);
+    test_assert(pivot_is_row(old, 2) && old.info().threshold == 0x1p-40 * 1.8e12);
   }
   /* A pinned Laplacian scaled S L S, with S = 2^e and e rising from 0 to 21
    * across the grid: the diagonal spans over 10¹², and each pivot is S_kk²
@@ -570,7 +605,7 @@ void test_pivot_rule()
     }
     test_assert(hi / lo > 1e12);
 
-    solve::Ldlt ldlt;
+    F ldlt;
     test_assert(ldlt.compute(a.view()) == Status::Ok);
     double min_d = INFINITY;
     for (double d : ldlt.d()) {
@@ -582,9 +617,9 @@ void test_pivot_rule()
     test_assert(ldlt.solve({b.data(), b.size()}, {x.data(), x.size()}) == Status::Ok);
     test_assert(backward_error(a, x.data(), b.data()) <= kBackwardBound);
 
-    solve::LdltOptions amd_old;
+    typename F::Options amd_old;
     amd_old.pivot_floor_rel = amd_old.pivot_rel;
-    solve::Ldlt old(amd_old);
+    F old(amd_old);
     test_assert(old.compute(a.view()) == Status::Singular);
   }
   /* The per-column term: d_1 = 2⁻⁵², below 2⁻⁴⁰ · a_11 but far above the
@@ -593,9 +628,9 @@ void test_pivot_rule()
     const double c = 0x1p-5, a11 = 0x1p-10 + 0x1p-52;
     const double m[] = {1, c, c, a11};
     const Csr a = from_dense(2, m);
-    solve::Ldlt ldlt(natural);
+    F ldlt(natural);
     test_assert(ldlt.compute(a.view()) == Status::Singular);
-    test_assert(ldlt.info().pivot == 1 && ldlt.info().pivot_value == 0x1p-52);
+    test_assert(pivot_is_row(ldlt, 1) && ldlt.info().pivot_value == 0x1p-52);
     test_assert(ldlt.info().threshold == 0x1p-40 * a11);
   }
   /* No stored a_kk: the floor alone decides. d_1 = 0 − 1 is Indefinite. */
@@ -605,17 +640,17 @@ void test_pivot_rule()
     t.append({0, 1, 1.0});
     t.append({1, 0, 1.0});
     const Csr a = test::csr_from_triplets(2, t);
-    solve::Ldlt ldlt(natural);
+    F ldlt(natural);
     test_assert(ldlt.compute(a.view()) == Status::Indefinite);
-    test_assert(ldlt.info().pivot == 1 && ldlt.info().threshold == 0x1p-60);
+    test_assert(pivot_is_row(ldlt, 1) && ldlt.info().threshold == 0x1p-60);
   }
 }
 
-void test_multi_rhs()
+template <typename F> void test_multi_rhs()
 {
   const test::System sys = test::laplacian_system(test::make_grid(30, 25, 0.3, 0.4, 31));
   const int32_t n = sys.a.n;
-  solve::Ldlt ldlt;
+  F ldlt;
   test_assert(ldlt.compute(sys.a.view()) == Status::Ok);
   for (int32_t nrhs : {2, 3, 5}) {
     const util::Vector<double> b = random_vector(n * nrhs, 40 + nrhs);
@@ -637,10 +672,10 @@ void test_multi_rhs()
 
 /* New values on the analyzed pattern give the same bits as a fresh compute,
  * also after a failed factorization. */
-void test_refactor()
+template <typename F> void test_refactor()
 {
   Csr a = test::random_spd_dominant(500, 8, 50);
-  solve::Ldlt reused;
+  F reused;
   test_assert(reused.compute(a.view()) == Status::Ok);
   for (int round = 0; round < 4; round++) {
     test::SplitMix64 rng(60 + round);
@@ -661,20 +696,26 @@ void test_refactor()
       a.vals[a.find(9, 9)] = keep;
     }
     test_assert(reused.factorize(a.view()) == Status::Ok);
-    solve::Ldlt fresh;
+    F fresh;
     test_assert(fresh.compute(a.view()) == Status::Ok);
     test_assert(same_factor(reused, fresh));
   }
 }
 
-/* An ordering passed in gives the same factor as the same ordering computed. */
-void test_given_ordering()
+/* An ordering passed in gives the same factor as the same ordering computed.
+ * (SupernodalLdlt's permutation() is not a fixed point: passed back, it gives
+ * another valid factor, since the relaxed supernodes reorder it again.) */
+template <typename F> void test_given_ordering()
 {
   const Csr a = test::lscm_system(test::make_grid(15, 12, 0.3, 0.5, 70)).a;
-  solve::Ldlt amd;
+  typename F::Options opt;
+  opt.ordering = solve::Ordering::Amd;
+  F amd(opt);
   test_assert(amd.compute(a.view()) == Status::Ok);
-  solve::Ldlt given;
-  test_assert(given.analyze(a.view(), amd.permutation()) == Status::Ok);
+  util::Vector<int32_t> perm;
+  test_assert(solve::amd_order(a.view(), perm) == solve::PatternError::None);
+  F given;
+  test_assert(given.analyze(a.view(), {perm.data(), perm.size()}) == Status::Ok);
   test_assert(given.factorize(a.view()) == Status::Ok);
   test_assert(same_factor(amd, given));
 }
@@ -838,22 +879,31 @@ void test_determinism_golden()
   test_assert(first == expected);
 }
 
+/* The tests both factorizations share (documentation/supernodal.md). */
+template <typename F> void shared_tests()
+{
+  printf("backward error\n");
+  test_backward_error<F>();
+  test_upper_matches_full<F>();
+  printf("vs Eigen\n");
+  test_vs_eigen<F>();
+  test_condition_estimate<F>();
+  test_flat_lscm_is_identity<F>();
+  test_statuses<F>();
+  test_pivot_rule<F>();
+  test_multi_rhs<F>();
+  test_refactor<F>();
+  test_given_ordering<F>();
+}
+
 } // namespace
 
 int main()
 {
-  printf("backward error\n");
-  test_backward_error();
-  test_upper_matches_full();
-  printf("vs Eigen\n");
-  test_vs_eigen();
-  test_condition_estimate();
-  test_flat_lscm_is_identity();
-  test_statuses();
-  test_pivot_rule();
-  test_multi_rhs();
-  test_refactor();
-  test_given_ordering();
+  printf("Ldlt\n");
+  shared_tests<solve::Ldlt>();
+  printf("SupernodalLdlt\n");
+  shared_tests<solve::SupernodalLdlt>();
   printf("amd\n");
   test_amd();
   test_determinism_golden();

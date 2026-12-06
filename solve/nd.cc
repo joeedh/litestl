@@ -291,16 +291,49 @@ void Dissector::build_graphs(const CsrView &a)
     }
     keys.append({oxadj_[v + 1] - oxadj_[v], s, v});
   }
-  util::sort_unique_keys(util::span<Key>(keys.data(), keys.size()),
-                         [](const Key &x, const Key &y) {
-                           if (x.deg != y.deg) {
-                             return x.deg < y.deg;
-                           }
-                           if (x.sum != y.sum) {
-                             return x.sum < y.sum;
-                           }
-                           return x.v < y.v;
-                         });
+  /* Equal keys must be adjacent, ascending in v; the order between keys
+   * doesn't matter. A counting sort by a hash of the key, then each (small)
+   * bucket sorted, avoids sorting all n keys. */
+  {
+    const size_t nk = keys.size();
+    auto bucket_of = [nk](const Key &k) {
+      uint64_t z = k.sum + uint64_t(k.deg) * 0x9e3779b97f4a7c15ull;
+      z = (z ^ (z >> 31)) * 0xbf58476d1ce4e5b9ull;
+      return size_t((z ^ (z >> 29)) % nk);
+    };
+    util::Vector<int32_t> start;
+    fill(start, nk + 1, 0);
+    for (size_t i = 0; i < nk; i++) {
+      start[bucket_of(keys[i]) + 1]++;
+    }
+    for (size_t b = 0; b < nk; b++) {
+      start[b + 1] += start[b];
+    }
+    util::Vector<Key> sorted;
+    sorted.resize(nk);
+    for (size_t i = 0; i < nk; i++) {
+      sorted[start[bucket_of(keys[i])]++] = keys[i];
+    }
+    /* start[b] is now bucket b's end. */
+    size_t b0 = 0;
+    for (size_t b = 0; b < nk; b++) {
+      const size_t b1 = size_t(start[b]);
+      if (b1 - b0 > 1) {
+        util::sort_unique_keys(util::span<Key>(sorted.data() + b0, b1 - b0),
+                               [](const Key &x, const Key &y) {
+                                 if (x.deg != y.deg) {
+                                   return x.deg < y.deg;
+                                 }
+                                 if (x.sum != y.sum) {
+                                   return x.sum < y.sum;
+                                 }
+                                 return x.v < y.v;
+                               });
+      }
+      b0 = b1;
+    }
+    keys = std::move(sorted);
+  }
   /* rep[v]: the smallest row of v's class. */
   util::Vector<int32_t> rep;
   fill(rep, size_t(n), -1);

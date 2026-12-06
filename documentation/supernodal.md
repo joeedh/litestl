@@ -861,7 +861,7 @@ parallel paths.
 `SupernodalLdlt` on the grid's LSCM systems at 1, 2 and 4 threads (`max_threads`),
 row-major and shuffled; the factor's bits were identical at every thread count.
 - **Machine:** the 4-core Xeon VM at 2.1 GHz, gcc 13.3 `-O3`. It has no 8
-  cores, so G4's 8-thread target is left to the owner's machine.
+  cores; "On the owner's machine" below gives the 8-thread figures.
 - **Repeats:** best of 5 at 10⁵, of 2 at 10⁶. Between runs the times vary by
   up to ±30% at 10⁵ and ±10% at 10⁶.
 - **Analyze** includes the ordering: AMD at 10⁵, nested dissection at 10⁶.
@@ -886,8 +886,7 @@ row-major and shuffled; the factor's bits were identical at every thread count.
 
 - **At 10⁶,** 4 threads factor 2.8–3.0× faster than 1 (an earlier run gave
   3.1×). The top fronts hold about 62–69% of the work and run with their
-  panels, trailing updates and extend-adds split, so 8 threads should pass
-  G4's 3×. That needs a machine with 8 cores to confirm.
+  panels, trailing updates and extend-adds split.
 - **At 10⁵,** each top front is small (the largest has 726 rows), so each
   parallel call holds a few dozen items of 50–200 µs, and waking the pool
   costs about 50 µs per call. In that root front, timed alone, 4 threads sped
@@ -896,3 +895,28 @@ row-major and shuffled; the factor's bits were identical at every thread count.
   zeroing, assembly) is serial. Step 5's kernels change these costs.
 - **The ordering** runs its first bisection serially, as well as the
   compression and the pattern check: about 2.3× at 4 threads.
+
+### On the owner's machine
+
+UberTopo measured the same factorization on the owner's machine: 16 physical
+cores, Windows, clang-cl Release. The harness was a throwaway one, outside the
+repository.
+- **Matrix:** the 707 × 707 grid's `lscm_system`, seed 2026 (n = 1 002 524),
+  and the same at 224 × 224.
+- **Repeats:** best of 3 `factorize` calls at each `max_threads`.
+- **Bits:** a hash of the solve was the same at every thread count.
+
+| | 1 | 2 | 4 | 8 | 12 | 16 threads |
+|---|---|---|---|---|---|---|
+| LSCM 10⁶, factor | 4.30 s | 2.22 s | 1.50 s | 0.94 s | 0.68 s | 0.70 s |
+| Speed-up | | 1.9× | 2.9× | 4.6× | 6.3× | 6.1× |
+| LSCM 10⁶ shuffled, factor | 4.61 s | 2.32 s | 1.31 s | 0.85 s | 0.77 s | 0.84 s |
+| Speed-up | | 2.0× | 3.5× | 5.4× | 6.0× | 5.5× |
+
+- **G4's thread target is met:** 8 threads factor 4.6× (row-major) and 5.4×
+  (shuffled) faster than 1, against 3×. Beyond 12 threads the speed-up stops.
+- **Analyze** (with the ordering) takes 1.78 s at 1 thread and 1.24 s at 8
+  row-major, and 3.29 s and 1.74 s shuffled. One 16-thread shuffled run took
+  3.42 s, an outlier.
+- **At 10⁵** the factor takes 0.150 s at 1 thread and 0.054 s at 8 (2.8×),
+  and gains nothing beyond 8.

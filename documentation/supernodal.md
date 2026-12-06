@@ -618,7 +618,7 @@ analysis, both given one AMD ordering, on the grid's LSCM and Laplacian systems.
 | Option | Default | Meaning |
 |---|---|---|
 | `pivot_rel`, `pivot_floor_rel` | 2⁻⁴⁰, 2⁻⁶⁰ | The pivot rule, as `LdltOptions'` |
-| `ordering`, `auto_nd_min_nnz` | `Auto`, 2.5·10⁶ | As `LdltOptions'` |
+| `ordering`, `auto_nd_min_nnz` | `Auto`, 4·10⁶ | As `LdltOptions'`; the threshold is higher (step 5) |
 | `amd`, `nd` | | The orderings' options |
 | `drop_zeros` | false | Leave exact ±0 off-diagonal entries out of the pattern |
 | `kernel` | `Auto` | The dense kernels (step 5); changes no bit |
@@ -1003,8 +1003,8 @@ At 10⁶ (shuffled grid LSCM, one right-hand side) the gathered solve takes
 0.35–0.36 s, against 0.42–0.43 s before step 5, with the same bits. The
 backward pass is still a chain of dependent subtractions per column. Taking
 each supernode's rows below its block first, for several columns at once,
-measured 12% faster at 2·10⁵, but it changes the solutions' bits, so it is
-not done.
+measured 12% faster at 2·10⁵, but it changes the solutions' bits; the owner
+chose to keep them (2026-12-06).
 
 ### Small systems (owner decision 1)
 
@@ -1032,6 +1032,8 @@ factor is faster.
   symbolic analysis at these sizes, spread over many small passes and
   allocations. `factorize` is already faster than `Ldlt`'s from about 300
   unknowns.
+- **The owner's decision (2026-12-06):** the supernodal factor stays the
+  default at every size, with no threshold.
 - **The solve** is 0.45–0.77× `Ldlt`'s speed below 500 unknowns, about even
   at 10⁴ for LSCM and 0.75–0.9× for `tuttesym`.
 
@@ -1055,9 +1057,9 @@ vertices; one thread unless stated, AVX2 kernel.
 - **The crossover** is near 4–5·10⁶ entries at one thread and 3.5–4·10⁶ at 4.
   The supernodal factor is 4–8× faster than `Ldlt`'s, so the ordering's cost
   weighs more than it did in step 1, where `Ldlt` crossed near 2.5·10⁶.
-- **`SupernodalOptions::auto_nd_min_nnz` stays at 2.5·10⁶ in this step.** At
-  3·10⁶ entries nested dissection then costs 1.3× at one thread and up to
-  1.2× at 4. Raising it is the owner's decision.
+- **So `SupernodalOptions::auto_nd_min_nnz` is 4·10⁶** (the owner's decision,
+  2026-12-06); `LdltOptions` keeps 2.5·10⁶. At 2.5·10⁶ nested dissection cost
+  1.3× at one thread at 3·10⁶ entries, and up to 1.2× at 4 threads.
 - **Row-major numbering** (one thread) favours AMD more: at 7.5·10⁶ entries
   nested dissection wins on the grid (0.69) but loses on the sphere (1.36).
 - **The ordering didn't change** in this step, so the quality bars of step 1

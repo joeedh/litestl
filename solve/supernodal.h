@@ -188,8 +188,10 @@ struct SupernodalOptions {
   double pivot_rel = 0x1p-40;
   double pivot_floor_rel = 0x1p-60;
   Ordering ordering = Ordering::Auto;
-  /** Ordering::Auto's threshold, as LdltOptions'. */
-  int64_t auto_nd_min_nnz = 2500000;
+  /** Ordering::Auto's threshold, as LdltOptions', but higher: this factor is
+   * so much faster than Ldlt's that the ordering's time weighs more
+   * (documentation/supernodal.md, step 5). */
+  int64_t auto_nd_min_nnz = 4000000;
   AmdOptions amd;
   NdOptions nd;
   /**

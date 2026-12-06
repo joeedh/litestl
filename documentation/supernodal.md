@@ -731,8 +731,8 @@ and Laplacian systems, row-major and with the vertices shuffled
 (`relabel_vertices`).
 - **Machine:** an Intel Xeon at 2.1 GHz, gcc 13.3 `-O3`, pinned to one core.
 - **Repeats:** best of 3; at 10⁶, one run (about ±10%).
-- **Ordering:** `Auto`, so AMD at 10⁵ and nested dissection at 10⁶ (master's
-  `NdOptions` at the time: leaf 128, 3 trials).
+- **Ordering:** `Auto`, so AMD at 10⁵ and nested dissection at 10⁶ (#39's
+  defaults: leaf 512, 1 trial).
 - **Solve:** one right-hand side, and three at once.
 
 | | n | Analyze | Factor: `Ldlt` | Factor: supernodal | Speed-up | Solve: `Ldlt` | Solve: supernodal | Solve: 3 at once | Stored L |
@@ -741,12 +741,13 @@ and Laplacian systems, row-major and with the vertices shuffled
 | LSCM, shuffled | 101 246 | 0.24 s | 1.47 s | 0.36 s | 4.1× | 31 ms | 32 ms | 42 ms | 72 MB |
 | Laplacian | 50 623 | 0.03 s | 0.10 s | 0.04 s | 2.6× | 6 ms | 7 ms | 7 ms | 15 MB |
 | Laplacian, shuffled | 50 623 | 0.07 s | 0.18 s | 0.06 s | 3.0× | 8 ms | 9 ms | 11 ms | 19 MB |
-| LSCM | 1 005 358 | 5.5 s | 35.2 s | 8.1 s | 4.3× | 0.44 s | 0.42 s | 0.51 s | 829 MB |
-| LSCM, shuffled | 1 005 358 | 9.2 s | | 7.1 s | | | 0.37 s | 0.52 s | 809 MB |
+| LSCM | 1 005 358 | 3.3 s | 37.4 s | 7.7 s | 4.9× | 0.40 s | 0.40 s | 0.56 s | 855 MB |
+| LSCM, shuffled | 1 005 358 | 6.4 s | 40.4 s | 7.7 s | 5.3× | 0.36 s | 0.38 s | 0.51 s | 834 MB |
 
-- **The factorization** is 2.6–4.3× faster than `Ldlt`'s, serially and with
+- **The factorization** is 2.6–5.3× faster than `Ldlt`'s, serially and with
   plain C++ kernels. Steps 4 and 5 add threads and wider kernels.
 - **The solve** runs at about `Ldlt`'s speed: it reads L once per right-hand
   side either way. Three right-hand sides at once cost 1.2–1.5× one.
-- **At 10⁶,** the analysis is mostly the ordering. Nested dissection's speed
-  tuning (#39) makes it faster.
+- **At 10⁶,** the analysis is mostly the ordering. Under step 1's ND defaults
+  (leaf 128, 3 trials), the row-major analysis took 5.5 s and the factor 8.1 s
+  (829 MB): the tuned ordering costs 3% more fill and saves 2.2 s.

@@ -94,6 +94,8 @@ struct LdltInfo {
  */
 class Ldlt {
 public:
+  using Options = LdltOptions;
+
   Ldlt() = default;
   explicit Ldlt(const LdltOptions &options) : options_(options) {}
 

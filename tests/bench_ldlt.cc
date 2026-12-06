@@ -3,7 +3,8 @@
  * Not a ctest; run a Release build by hand, single-threaded.
  *
  *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5]
- *              [--fill | --orderings | --symbolic] [--shuffle SEED]
+ *              [--fill | --orderings | --symbolic | --supernodal] [--shuffle SEED]
+ *              [--kernel portable|sse2|avx2] [--threads N]
  *
  * --fill prints, for the grid and the sphere (documentation/supernodal.md) and
  * their lscm, arap, sdhess and tuttesym systems, nnz(L) and the work Σ c²
@@ -14,6 +15,9 @@
  * would number them; the generators number them row by row.
  * --symbolic times analyze_supernodal against Ldlt's symbolic analysis on one
  * AMD ordering, and prints the supernodes, the stored entries and the arena.
+ * --supernodal times SupernodalLdlt under AMD and under nested dissection
+ * against Ldlt with AMD (analyze, factorize, one solve), on --threads threads
+ * (default 1) with --kernel (default the widest).
  *
  * Per matrix it reports analysis (ordering + symbolic), factorization and solve
  * times and the factor's nonzeros for:
@@ -403,6 +407,91 @@ void orderings(int64_t tris, int reps)
   }
 }
 
+solve::SupernodalKernel g_kernel = solve::SupernodalKernel::Auto;
+int32_t g_threads = 1;
+
+/* f's time; under 20 ms, the mean of enough calls to fill 20 ms. */
+template <typename F> double timed(F &&f)
+{
+  uint64_t t0 = time::now_ns();
+  f();
+  const double once = seconds_since(t0);
+  if (once >= 0.02) {
+    return once;
+  }
+  const int calls = int(0.02 / std::fmax(once, 1e-7)) + 1;
+  t0 = time::now_ns();
+  for (int i = 0; i < calls; i++) {
+    f();
+  }
+  return seconds_since(t0) / calls;
+}
+
+/* Ldlt with AMD, and SupernodalLdlt with AMD and with nested dissection:
+ * analyze, factorize and one solve, each the best of reps, interleaved. */
+void supernodal(int64_t tris, int reps)
+{
+  for (int mesh = 0; mesh < 2; mesh++) {
+    const test::Mesh g = plan_mesh(mesh == 1, tris);
+    for (int kind : {0, 3}) {
+      const test::System sys = plan_system(g, kind);
+      const solve::CsrView a = sys.a.view();
+      const size_t n = size_t(a.n);
+      util::Vector<double> b, x;
+      b.resize(n);
+      x.resize(n);
+      for (size_t i = 0; i < n; i++) {
+        b[i] = double(int64_t(i * 37 % 101) - 50);
+      }
+      double best[3][3];
+      for (auto &v : best) {
+        v[0] = v[1] = v[2] = 1e300;
+      }
+      auto check = [](Status st) {
+        if (st != Status::Ok) {
+          fprintf(stderr, "failed: status %d\n", int(st));
+          exit(1);
+        }
+      };
+      auto record = [&](int v, auto &f) {
+        best[v][0] = std::fmin(best[v][0], timed([&]() { check(f.analyze(a)); }));
+        best[v][1] = std::fmin(best[v][1], timed([&]() { check(f.factorize(a)); }));
+        best[v][2] = std::fmin(best[v][2], timed([&]() {
+                                 check(f.solve({b.data(), n}, {x.data(), n}));
+                               }));
+      };
+      for (int r = 0; r < reps; r++) {
+        solve::Ldlt l;
+        record(0, l);
+        for (int o = 0; o < 2; o++) {
+          solve::SupernodalOptions opt;
+          opt.ordering = o ? solve::Ordering::NestedDissection : solve::Ordering::Amd;
+          opt.max_threads = g_threads;
+          opt.kernel = g_kernel;
+          solve::SupernodalLdlt f(opt);
+          record(1 + o, f);
+        }
+      }
+      int64_t upper = 0;
+      for (int32_t r = 0; r < a.n; r++) {
+        for (int32_t p = a.row_ptr[r]; p < a.row_ptr[r + 1]; p++) {
+          upper += a.cols[p] >= r;
+        }
+      }
+      auto total = [&](int v) { return best[v][0] + best[v][1]; };
+      printf("%-6s %-8s n %8d nnz(upper) %9lld", mesh ? "sphere" : "grid", kKinds[kind], a.n,
+             (long long)upper);
+      for (int v = 0; v < 3; v++) {
+        printf(" | %s %.3g %.3g %.3g", v == 0 ? "ldlt" : v == 1 ? "sn-amd" : "sn-nd",
+               best[v][0], best[v][1], best[v][2]);
+      }
+      printf(" | ldlt/sn-amd: total %.2f solve %.2f | sn nd/amd total %.3f\n",
+             total(0) / total(1), best[0][2] / best[1][2], total(2) / total(1));
+      fflush(stdout);
+    }
+  }
+}
+
 /* The supernodal symbolic analysis against Ldlt's, on the same AMD ordering
  * (best of reps, interleaved). */
 void symbolic(int64_t tris, int reps)
@@ -471,6 +560,7 @@ int main(int argc, char **argv)
   bool fill = false;
   bool orders = false;
   bool sym = false;
+  bool sn = false;
   util::Vector<int64_t> sizes;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--xl") == 0) {
@@ -487,6 +577,19 @@ int main(int argc, char **argv)
       g_shuffle = strtoull(argv[++i], nullptr, 10);
     } else if (strcmp(argv[i], "--symbolic") == 0) {
       sym = true;
+    } else if (strcmp(argv[i], "--supernodal") == 0) {
+      sn = true;
+    } else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
+      g_threads = atoi(argv[++i]);
+    } else if (strcmp(argv[i], "--kernel") == 0 && i + 1 < argc) {
+      const char *k = argv[++i];
+      g_kernel = strcmp(k, "portable") == 0 ? solve::SupernodalKernel::Portable
+                 : strcmp(k, "sse2") == 0   ? solve::SupernodalKernel::Sse2
+                                            : solve::SupernodalKernel::Avx2;
+      if (solve::SupernodalLdlt::kernel_for(g_kernel) != g_kernel) {
+        fprintf(stderr, "kernel %s is not available here\n", k);
+        return 1;
+      }
     } else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
       for (const char *s = argv[++i]; *s;) {
         char *end = nullptr;
@@ -517,6 +620,12 @@ int main(int argc, char **argv)
   if (sym) {
     for (int64_t t : sizes) {
       symbolic(t, t >= 1000000 ? 1 : reps);
+    }
+    return 0;
+  }
+  if (sn) {
+    for (int64_t t : sizes) {
+      supernodal(t, t >= 1000000 ? 1 : reps);
     }
     return 0;
   }

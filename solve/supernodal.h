@@ -322,7 +322,7 @@ private:
   Status fail(Status s, PatternError pe = PatternError::None);
   Status analyze_ordered(const CsrView &a, util::span<const int32_t> perm);
   bool same_pattern(const CsrView &a) const;
-  template <int kFixed> void solve_kernel(double *y, int32_t nrhs) const;
+  template <int kFixed> void solve_kernel(double *y, int32_t nrhs, double *g) const;
 
   SupernodalOptions options_;
   LdltInfo info_;

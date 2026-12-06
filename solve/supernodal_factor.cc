@@ -562,8 +562,10 @@ Status SupernodalLdlt::compute(const CsrView &a, double shift_rel)
 
 /* y holds the right-hand sides interleaved, y[k * nrhs + c], in elimination
  * order. kFixed > 0 fixes nrhs at compile time; 0 handles any nrhs one
- * right-hand side at a time, in the same order. */
-template <int kFixed> void SupernodalLdlt::solve_kernel(double *y, int32_t nrhs) const
+ * right-hand side at a time, in the same order. g holds max_front_ ·
+ * min(nrhs, 3) values: a supernode's rows below its block, gathered. */
+template <int kFixed>
+void SupernodalLdlt::solve_kernel(double *y, int32_t nrhs, double *g) const
 {
   const SupernodalSymbolic &s = sym_;
   const int32_t ns = s.nsuper;
@@ -571,29 +573,57 @@ template <int kFixed> void SupernodalLdlt::solve_kernel(double *y, int32_t nrhs)
   const double *dd = d_.data();
   const int64_t nm = kFixed > 0 ? kFixed : nrhs;
   const int64_t c_end = kFixed > 0 ? 1 : nrhs;
+  /* With kFixed, the kFixed right-hand sides travel together; otherwise
+   * column c alone. */
+  constexpr int32_t kWidth = kFixed > 0 ? kFixed : 1;
   for (int64_t c = 0; c < c_end; c++) {
-    /* With kFixed, the kFixed right-hand sides travel together; otherwise
-     * column c alone (and v, yr hold one value). */
-    constexpr int32_t kWidth = kFixed > 0 ? kFixed : 1;
     double *yc = y + (kFixed > 0 ? 0 : c);
+    auto gather = [&](const int32_t *rows, int64_t r) {
+      for (int64_t t = 0; t < r; t++) {
+        for (int32_t q = 0; q < kWidth; q++) {
+          g[t * kWidth + q] = yc[int64_t(rows[t]) * nm + q];
+        }
+      }
+    };
+    /* Forward: each row of y subtracts its products in column order. The
+     * block's own rows first, then the rows below it, gathered. */
     for (int32_t sn = 0; sn < ns; sn++) {
-      const int32_t f0 = s.sn_first[sn], w = s.width(sn);
-      const int64_t m = int64_t(w) + s.rows_below(sn);
+      const int32_t f0 = s.sn_first[sn], w = s.width(sn), r = s.rows_below(sn);
+      const int64_t m = int64_t(w) + r;
       const double *bl = lx + s.l_offset[sn];
+      double *yf = yc + int64_t(f0) * nm;
+      for (int32_t j = 0; j < w; j++) {
+        const double *lj = bl + int64_t(j) * m;
+        double v[kWidth];
+        for (int32_t q = 0; q < kWidth; q++) {
+          v[q] = yf[int64_t(j) * nm + q];
+        }
+        for (int64_t i = j + 1; i < w; i++) {
+          for (int32_t q = 0; q < kWidth; q++) {
+            yf[i * nm + q] -= lj[i] * v[q];
+          }
+        }
+      }
+      if (r == 0) {
+        continue;
+      }
       const int32_t *rows = s.sn_rows.data() + s.sn_row_ptr[sn];
+      gather(rows, r);
       for (int32_t j = 0; j < w; j++) {
         double v[kWidth];
         for (int32_t q = 0; q < kWidth; q++) {
-          v[q] = yc[int64_t(f0 + j) * nm + q];
+          v[q] = yf[int64_t(j) * nm + q];
         }
-        const double *lj = bl + int64_t(j) * m;
-        for (int64_t i = j + 1; i < m; i++) {
-          const double l = lj[i];
-          const int64_t row = i < w ? f0 + i : rows[i - w];
-          double *yr = yc + row * nm;
+        const double *lj = bl + int64_t(j) * m + w;
+        for (int64_t t = 0; t < r; t++) {
           for (int32_t q = 0; q < kWidth; q++) {
-            yr[q] -= l * v[q];
+            g[t * kWidth + q] -= lj[t] * v[q];
           }
+        }
+      }
+      for (int64_t t = 0; t < r; t++) {
+        for (int32_t q = 0; q < kWidth; q++) {
+          yc[int64_t(rows[t]) * nm + q] = g[t * kWidth + q];
         }
       }
     }
@@ -602,27 +632,32 @@ template <int kFixed> void SupernodalLdlt::solve_kernel(double *y, int32_t nrhs)
         yc[k * nm + q] /= dd[k];
       }
     }
+    /* Backward: columns in reverse, each subtracting its products in
+     * ascending row order. */
     for (int32_t sn = ns - 1; sn >= 0; sn--) {
-      const int32_t f0 = s.sn_first[sn], w = s.width(sn);
-      const int64_t m = int64_t(w) + s.rows_below(sn);
+      const int32_t f0 = s.sn_first[sn], w = s.width(sn), r = s.rows_below(sn);
+      const int64_t m = int64_t(w) + r;
       const double *bl = lx + s.l_offset[sn];
-      const int32_t *rows = s.sn_rows.data() + s.sn_row_ptr[sn];
+      double *yf = yc + int64_t(f0) * nm;
+      gather(s.sn_rows.data() + s.sn_row_ptr[sn], r);
       for (int32_t j = w - 1; j >= 0; j--) {
         double v[kWidth];
         for (int32_t q = 0; q < kWidth; q++) {
-          v[q] = yc[int64_t(f0 + j) * nm + q];
+          v[q] = yf[int64_t(j) * nm + q];
         }
         const double *lj = bl + int64_t(j) * m;
-        for (int64_t i = j + 1; i < m; i++) {
-          const double l = lj[i];
-          const int64_t row = i < w ? f0 + i : rows[i - w];
-          const double *yr = yc + row * nm;
+        for (int64_t i = j + 1; i < w; i++) {
           for (int32_t q = 0; q < kWidth; q++) {
-            v[q] -= l * yr[q];
+            v[q] -= lj[i] * yf[i * nm + q];
+          }
+        }
+        for (int64_t t = 0; t < r; t++) {
+          for (int32_t q = 0; q < kWidth; q++) {
+            v[q] -= lj[w + t] * g[t * kWidth + q];
           }
         }
         for (int32_t q = 0; q < kWidth; q++) {
-          yc[int64_t(f0 + j) * nm + q] = v[q];
+          yf[int64_t(j) * nm + q] = v[q];
         }
       }
     }
@@ -664,18 +699,20 @@ Status SupernodalLdlt::solve(util::span<const double> b,
       y[size_t(k) * size_t(nrhs) + size_t(c)] = bc[perm[k]];
     }
   }
+  Vector<double> g;
+  g.resize<false>(size_t(max_front_) * size_t(std::min(nrhs, 3)));
   switch (nrhs) {
     case 1:
-      solve_kernel<1>(y.data(), 1);
+      solve_kernel<1>(y.data(), 1, g.data());
       break;
     case 2:
-      solve_kernel<2>(y.data(), 2);
+      solve_kernel<2>(y.data(), 2, g.data());
       break;
     case 3:
-      solve_kernel<3>(y.data(), 3);
+      solve_kernel<3>(y.data(), 3, g.data());
       break;
     default:
-      solve_kernel<0>(y.data(), nrhs);
+      solve_kernel<0>(y.data(), nrhs, g.data());
       break;
   }
   for (size_t i = 0; i < total; i++) {

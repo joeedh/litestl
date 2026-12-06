@@ -318,7 +318,7 @@ factorize):
 - **`auto_nd_min_nnz` stays 2.5·10⁶.**
   - Shuffled, it picks ND everywhere ND wins by more than 10%, and loses at
     most 7% where it picks AMD (LSCM at 10⁵).
-  - Row by row, a threshold below 2.5·10⁶ would pick ND for LSCM at 10⁵,
-    which then costs 42–59%.
+  - Row by row, ND loses below about 3·10⁶ entries (by 42–59% on LSCM at
+    10⁵), so a lower threshold would cost more there than it gains shuffled.
 - **Step 5's re-measurement should use `--shuffle`,** since real charts aren't
   numbered row by row.

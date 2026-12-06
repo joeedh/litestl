@@ -41,6 +41,16 @@ bool is_permutation(const util::Vector<int32_t> &p, int32_t n)
   return true;
 }
 
+/* Small leaves and several trials: deeper dissections, and the trial
+ * machinery the defaults skip. */
+solve::NdOptions deep()
+{
+  solve::NdOptions o;
+  o.leaf_size = 128;
+  o.trials = 3;
+  return o;
+}
+
 /* Orders a and checks the permutation and every bisection: the halves are
  * nonempty, and no entry of A joins a row of one half to a row of the other. */
 util::Vector<int32_t> check_nd(const Csr &a,
@@ -185,7 +195,7 @@ void test_edge_cases()
   /* A path: each separator is one row. */
   {
     solve::NdInfo info;
-    check_nd(path(5000), {}, &info);
+    check_nd(path(5000), deep(), &info);
     test_assert(info.separators > 8 && info.separator_rows == info.separators);
   }
   /* Disconnected parts are ordered one after the other, without a separator
@@ -279,12 +289,13 @@ void test_meshes()
     const Csr tutte = test::tuttesym_system(*g).a;
     for (const Csr *a : {&lscm, &arap, &sd, &tutte}) {
       solve::NdInfo info;
-      const util::Vector<int32_t> perm = check_nd(*a, {}, &info);
+      const util::Vector<int32_t> perm = check_nd(*a, deep(), &info);
       test_assert(info.separators > 4 && info.depth >= 3);
+      check_nd(*a);
       /* Upper storage gives the same ordering. */
       const Csr up = test::upper_of(*a);
       util::Vector<int32_t> p2;
-      test_assert(solve::nd_order(up.view(), p2) == solve::PatternError::None);
+      test_assert(solve::nd_order(up.view(), p2, deep()) == solve::PatternError::None);
       test_assert(p2.size() == perm.size() &&
                   memcmp(p2.data(), perm.data(), perm.size() * 4) == 0);
       /* At these sizes AMD does better (up to 1.6× less work here); ND's
@@ -380,7 +391,7 @@ void test_ldlt_orderings()
 
 void test_golden()
 {
-  const hash::Hash128 expected = {0xcf9f9f3f4ba5a534ull, 0xde6f49b678271f1bull};
+  const hash::Hash128 expected = {0x79c7ddaa57553cf7ull, 0x548621a5a5cd7f63ull};
   hash::Hasher128 h(hash::DomainTag::Test);
   const test::Mesh grid = test::make_grid(70, 64, 0.3, 0.5, 7);
   const test::Mesh sphere = test::make_sphere(40, 64.0);
@@ -389,10 +400,12 @@ void test_golden()
                        test::sdhess_system(sphere).a,
                        test::arap_system(sphere).a,
                        test::random_spd_dominant(4000, 8, 8)};
-  for (const Csr &a : cases) {
+  for (int32_t k = 0; k < 2 * int32_t(sizeof(cases) / sizeof(cases[0])); k++) {
+    const Csr &a = cases[k / 2];
     util::Vector<int32_t> perm;
     solve::NdInfo info;
-    test_assert(solve::nd_order(a.view(), perm, {}, &info) == solve::PatternError::None);
+    const solve::NdOptions opt = k % 2 ? deep() : solve::NdOptions{};
+    test_assert(solve::nd_order(a.view(), perm, opt, &info) == solve::PatternError::None);
     for (int32_t i : perm) {
       h.i32(i);
     }

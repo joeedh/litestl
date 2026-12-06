@@ -18,8 +18,9 @@ namespace litestl::solve {
 /** The options define the ordering: changing one changes the permutation. */
 struct NdOptions {
   /** A connected part of at most this many (compressed) vertices is not
-   * dissected further; AMD orders it. */
-  int32_t leaf_size = 128;
+   * dissected further; AMD orders it. The defaults trade a few percent of
+   * fill for speed (documentation/supernodal.md, "Speed tuning"). */
+  int32_t leaf_size = 512;
   /** Each half of a bisection holds at least min_balance of the part's
    * weight not in the separator, when the graph allows it. */
   double min_balance = 0.4;
@@ -32,7 +33,7 @@ struct NdOptions {
   /** Independent coarsenings (different matching orders) tried below the
    * level with at most 1/trial_div of a part's vertices; the best separator
    * there is refined up to the part. */
-  int32_t trials = 3;
+  int32_t trials = 1;
   int32_t trial_div = 8;
   /** A row with more than max(16, dense_alpha * sqrt(n)) off-diagonal entries
    * is left out of the dissection and ordered last, as amd_order does. A

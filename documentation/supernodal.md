@@ -151,6 +151,9 @@ The plan's matrices (its §4.2), for tests and `bench_ldlt`:
   - The poles are the pins. Both sit at x = y = 0, so LSCM's right-hand side is
     zero.
   - Trig comes from `math/detmath.h`, so users link `detmath`.
+- **`relabel_vertices(g, seed)`:** the same mesh with its vertices renumbered
+  by a seeded shuffle. Triangles keep their order, so u and v stay interleaved
+  per vertex and every value is the same up to the relabelling.
 - **`Mesh`** (formerly `GridMesh`) carries its two pins: (0, nx) on the grid,
   the poles on the sphere.
 - **The systems:**
@@ -173,7 +176,9 @@ interleaved; at 10⁶ it is one run.
 **The commands:**
 - `bench_ldlt --fill [--xl]`: nnz(L), the work Σ c² and the ordering times;
 - `bench_ldlt --orderings --sizes …`: `Ldlt`'s analyze and factorize under each
-  ordering.
+  ordering;
+- `--shuffle SEED` with either: the same meshes with their vertices relabelled
+  at random (`relabel_vertices`).
 
 The METIS columns come from a throwaway benchmark outside the repository. It ran
 `METIS_NodeND` 5.1 (Ubuntu's `libmetis-dev`, default options) on the same
@@ -216,8 +221,10 @@ the LSCM-pattern matrices:
 - **These matrices differ from the reference ones** in the plan's §4.2 table. At
   10⁵, our AMD is already within 1–10% of METIS: grid `lscm` 1.69e9 against
   1.70e9. The research note had AMD 1.9× worse than METIS there.
-- **The cause** is in the patterns' details: the grid's diagonal direction, and
-  which vertices are pinned.
+- **The cause is the vertex numbering.** The generators number vertices row by
+  row, which suits AMD's tie-breaking. With the vertices relabelled at random,
+  AMD does 1.6–1.9× METIS's work at 10⁵, as in the research note. See "Vertex
+  numbering" below.
 
 ### Time
 
@@ -262,3 +269,56 @@ upper triangle holds about 3.0·10⁶ entries for LSCM at 4·10⁵ and 2.0·10�
   where ND loses) and LSCM at 4·10⁵ (3.0·10⁶). It picks AMD for every
   `tuttesym` measured. It costs the sphere's LSCM 9–17% and gains 1.6–2.5× on
   the grid's.
+
+### Vertex numbering (`--shuffle`)
+
+The generators number vertices row by row (the sphere band by band). A chart
+from a real mesh numbers them in its own order. So every measurement above was
+repeated with the vertices relabelled at random (`--shuffle 1`; at 10⁵ also
+seed 2). The figures are the work Σ c² over METIS's on the same numbering:
+
+| Matrix | 10⁵ AMD | 10⁵ ND | 10⁵ AMD, shuffled | 10⁵ ND, shuffled (seed 1 / 2) | 10⁶ AMD | 10⁶ ND | 10⁶ AMD, shuffled | 10⁶ ND, shuffled |
+|---|---|---|---|---|---|---|---|---|
+| grid lscm | 0.99 | 1.001 | 1.80 | 1.052 / 0.998 | 2.29 | 1.029 | 2.65 | 1.041 |
+| grid arap | 1.03 | 1.007 | 1.83 | 1.053 / 1.044 | 2.33 | 1.002 | 2.60 | 1.050 |
+| grid sdhess | 1.00 | 1.050 | 1.83 | 1.050 / 0.990 | 2.32 | 0.999 | 2.65 | 1.059 |
+| grid tuttesym | 1.14 | 1.023 | 1.87 | 1.003 / 0.987 | 1.22 | 1.033 | 2.64 | 0.993 |
+| sphere lscm | 0.93 | 1.046 | 1.64 | 1.013 / 0.993 | 1.10 | 1.060 | 2.69 | 1.013 |
+| sphere arap | 0.94 | 1.025 | 1.61 | 1.027 / 1.024 | 0.95 | 1.105 | 2.49 | 0.978 |
+| sphere sdhess | 0.94 | 1.017 | 1.67 | 1.023 / 1.005 | 0.90 | 1.056 | 2.64 | 0.994 |
+| sphere tuttesym | 1.01 | 1.010 | 1.66 | 0.977 / 1.036 | 1.33 | 1.031 | 2.68 | 1.032 |
+| sphere, geometric mean | | 1.025 | | 1.010 / 1.014 | | 1.063 | | 1.004 |
+
+- **AMD depends on the numbering; ND barely does.** Shuffled, AMD does 1.6–1.9×
+  METIS's work at 10⁵ and 2.5–2.7× at 10⁶. ND's own work changes by −11% to
+  +6%: it falls on the sphere at 10⁶ (`arap` 5.50e10 → 4.89e10) and rises a
+  little on the grid (`arap` 5.29e10 → 5.58e10).
+- **METIS varies too.** On the grid's `lscm` at 10⁵, its work is 1.70e9
+  ordered, 1.60e9 under seed 1 and 1.70e9 under seed 2. A 5% bar is within
+  that spread.
+- **Against the bars, shuffled:**
+  - the sphere's `arap` at 10⁶ passes (0.978);
+  - the grid's ratios at 10⁵ land between 0.99 and 1.053, depending on the
+    seed;
+  - the grid's `sdhess` at 10⁶ is 1.059.
+
+**`Auto`'s threshold, shuffled** (ND / AMD of `Ldlt`'s analyze plus
+factorize):
+
+| Matrix | 1.6·10⁴ | 10⁵ | 4·10⁵ | 10⁶ |
+|---|---|---|---|---|
+| grid lscm | 1.66 | 0.93 | 0.66 | 0.46 |
+| sphere lscm | 1.80 | 1.04 | 0.67 | 0.38 |
+| grid tuttesym | 5.3 | 3.0 | 1.59 | 0.98 |
+| sphere tuttesym | 5.7 | 3.2 | 1.46 | 1.08 |
+
+- **The crossover moves down.** Shuffled, it lies between about 0.75·10⁶ upper
+  entries (LSCM at 10⁵, where the two are even) and 2·10⁶ (`tuttesym` at 10⁶,
+  even again).
+- **`auto_nd_min_nnz` stays 2.5·10⁶.**
+  - Shuffled, it picks ND everywhere ND wins by more than 10%, and loses at
+    most 7% where it picks AMD (LSCM at 10⁵).
+  - Row by row, a threshold below 2.5·10⁶ would pick ND for LSCM at 10⁵,
+    which then costs 42–59%.
+- **Step 5's re-measurement should use `--shuffle`,** since real charts aren't
+  numbered row by row.

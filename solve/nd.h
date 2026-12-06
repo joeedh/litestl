@@ -15,7 +15,8 @@
 
 namespace litestl::solve {
 
-/** The options define the ordering: changing one changes the permutation. */
+/** The options define the ordering: changing one changes the permutation,
+ * except max_threads and parallel_min. */
 struct NdOptions {
   /** A connected part of at most this many (compressed) vertices is not
    * dissected further; AMD orders it. The defaults trade a few percent of
@@ -41,6 +42,13 @@ struct NdOptions {
   double dense_alpha = 10.0;
   /** For the leaves. */
   AmdOptions amd;
+
+  /** Threads to dissect parts on (0: the pool's). Changes no bit: each part's
+   * ordering is computed alone and written to its own positions. */
+  int32_t max_threads = 0;
+  /** Graphs of fewer compressed vertices are dissected serially. Changes no
+   * bit; tests lower it to run small graphs in parallel. */
+  int32_t parallel_min = 20000;
 };
 
 struct NdInfo {
@@ -84,7 +92,7 @@ void nd_order_checked(const CsrView &a,
                       const NdOptions &options,
                       NdInfo *info,
                       util::Vector<NdBisectionTrace> *trace = nullptr);
-/** nd_order, also recording every bisection (for tests). */
+/** nd_order, also recording every bisection (for tests), by position. */
 PatternError nd_order_traced(const CsrView &a,
                              util::Vector<int32_t> &perm,
                              const NdOptions &options,

@@ -190,7 +190,7 @@ Owner decision 6 sets the bars:
 |---|---|---|---|
 | grid lscm | 101 246 / 1 002 524 | 1.001 | 1.029 |
 | grid arap | 101 248 / 1 002 526 | 1.007 | 1.002 |
-| grid sdhess | 101 247 / 1 002 525 | 1.050 | 0.999 |
+| grid sdhess | 101 247 / 1 002 525 | **1.0504** | 0.999 |
 | grid tuttesym | 49 729 / 498 436 | 1.023 | 1.033 |
 | sphere lscm | 99 538 / 998 998 | 1.046 | 1.060 |
 | sphere arap | 99 540 / 999 000 | 1.025 | **1.105** |
@@ -198,7 +198,8 @@ Owner decision 6 sets the bars:
 | sphere tuttesym | 49 455 / 498 501 | 1.010 | 1.031 |
 | sphere, geometric mean | | 1.025 | 1.063 |
 
-- **Every bar is met except the sphere's `arap` at 10⁶,** which is 0.5% over.
+- **Every bar is met except two.** The sphere's `arap` at 10⁶ is 0.5% over,
+  and the grid's `sdhess` at 10⁵ is 0.04% over (1.772e9 against 1.687e9).
 - METIS's own work varies by several percent between near-identical patterns. At
   10⁵ on the grid, `lscm` and `arap` differ by 4.5%.
 - With 4 trials, sphere `arap` at 10⁶ stays at 1.105.

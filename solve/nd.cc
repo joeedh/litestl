@@ -1450,6 +1450,7 @@ void nd_order_checked(const CsrView &a,
                       NdInfo *info,
                       util::Vector<NdBisectionTrace> *trace)
 {
+  platform::ScopedDefaultFpEnv fp;
   perm.clear();
   NdInfo local;
   NdInfo &out = info ? *info : local;

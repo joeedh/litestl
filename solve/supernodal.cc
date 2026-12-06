@@ -19,10 +19,9 @@ template <typename T> void assign(Vector<T> &v, size_t n, T x)
 }
 
 /* Subtrees of at least total / kTaskCount work are split into their children,
- * the root becoming a top front; below kParallelWork the whole tree is one
+ * the root becoming a top front; below options.task_min_work the whole tree is one
  * task. Neither changes a bit. */
 constexpr int32_t kTaskCount = 48;
-constexpr int64_t kParallelWork = int64_t(1) << 24;
 
 /* Children lists, ascending, from a parent array. */
 void children_of(int32_t n,
@@ -611,7 +610,7 @@ Status analyze_supernodal(const CsrView &a,
   }
   /* Split the heaviest subtree (ties: the smaller root) until every subtree
    * is under the limit or a leaf. */
-  const bool parallel = total >= kParallelWork;
+  const bool parallel = total >= options.task_min_work;
   const int64_t limit = parallel ? total / kTaskCount : INT64_MAX;
   Vector<int32_t> roots;
   {

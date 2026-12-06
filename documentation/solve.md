@@ -13,6 +13,7 @@ benchmark baseline.
 |---|---|
 | `solve/csr.h` | `CsrView` (a symmetric CSR matrix that doesn't own its arrays), `GeneralCsrView` (a nonsymmetric one), `check_pattern`, `multiply`, `norm_inf` |
 | `solve/amd.h` | `amd_order`: the approximate minimum degree fill-reducing ordering |
+| `solve/nd.h` | `nd_order`: the nested dissection ordering (see `supernodal.md`) |
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
 | `solve/gmres.h` | `gmres`: restarted, right-preconditioned GMRES for nonsymmetric systems; `Preconditioner`, `LdltPreconditioner` |
 | `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
@@ -54,8 +55,9 @@ ldlt.solve(b, x, nrhs);             // nrhs right-hand sides, b[c * n + i]
 ```
 
 - **Phases.**
-  - `analyze` orders the matrix (AMD by default, `Ordering::Natural`, or a caller's
-    permutation via `analyze(a, perm)`), then computes the elimination tree and
+  - `analyze` orders the matrix (AMD by default, `Ordering::Natural`,
+    `Ordering::NestedDissection`, `Ordering::Auto`, or a caller's permutation via
+    `analyze(a, perm)`), then computes the elimination tree and
     the column counts of L. It allocates the factor. It reads only the pattern.
   - `factorize` computes L and D for new values on the analyzed pattern. It checks
     that the pattern is the analyzed one (`memcmp` of `row_ptr` and `cols`). A
@@ -207,7 +209,9 @@ so both see the same machine load.
 - **XL.** At 10⁶ triangles our AMD's 7 % more fill makes the factor 1.4×
   Eigen's. Neither is usable there: a simplicial factorization takes 70–95 s
   for LSCM. That is UberTopo's OI-UV-10 (a nested-dissection ordering with a
-  supernodal or vertex-blocked factorization, W9b).
+  supernodal or vertex-blocked factorization, W9b). `nd_order` is the first
+  half: it brings LSCM at 10⁶ on the grid from 84 s to 29 s with this
+  factorization (`supernodal.md`).
 
 ## GMRES: nonsymmetric systems
 
@@ -593,8 +597,13 @@ decision.
   - the determinism golden.
 - `test_solve_ldlt_large` (label `long`): LSCM and Laplacian at 2·10⁴ and 10⁵
   triangles; backward error, agreement with Eigen, and fill at most 1.05× Eigen's.
+- `test_solve_nd`: `nd_order` on edge cases and the plan's meshes. Every
+  recorded separator separates its halves; Upper and Full storage give the same
+  ordering; `Ldlt` under `NestedDissection` and `Auto`; a determinism golden.
+  See `supernodal.md`.
 - `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles, and
-  `--fill` reports only the fill against Eigen's AMD.
+  `--fill` reports the fill and the work Σc² for AMD, ND and Eigen's AMD;
+  `--orderings` times `Ldlt` under AMD and ND (`Auto`'s threshold).
 - `test_solve_gmres`:
   - a known solution of random nonsymmetric matrices, with each diagonal at a
     random position in its row (n = 1, 7, 300), to 2⁻⁴⁵;

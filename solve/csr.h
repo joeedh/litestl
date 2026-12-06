@@ -50,6 +50,9 @@ enum class PatternError : uint8_t {
   NotSymmetric,
   /** Storage::Upper: an entry below the diagonal. */
   LowerEntry,
+  /** SupernodalLdlt with drop_zeros: a position dropped by analyze holds a
+   * nonzero in factorize's values. Analyze again. */
+  DroppedNonzero,
 };
 
 const char *pattern_error_name(PatternError e);

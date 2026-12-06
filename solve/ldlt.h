@@ -17,6 +17,7 @@
 #include "../util/span.h"
 #include "../util/vector.h"
 
+#include <cmath>
 #include <cstdint>
 
 namespace litestl::solve {
@@ -215,5 +216,80 @@ private:
   util::Vector<double> y_;
   util::Vector<int32_t> flag_, stack_, lnz_;
 };
+
+namespace detail {
+
+/** Hager and Higham's lower bound on ‖A⁻¹‖₁ for a symmetric A, given
+ * solve(in, out), which solves A out = in for n-vectors (in and out may
+ * alias) and returns false on failure. Returns -1 if a solve fails. */
+template <typename Solve> double inverse_norm1_estimate(int32_t n, Solve &&solve)
+{
+  if (n == 0) {
+    return 0.0;
+  }
+  util::Vector<double> x, y, z;
+  x.resize(size_t(n));
+  y.resize(size_t(n));
+  z.resize(size_t(n));
+  auto norm1 = [&](const util::Vector<double> &v) {
+    double s = 0.0;
+    for (int32_t i = 0; i < n; i++) {
+      s += std::fabs(v[i]);
+    }
+    return s;
+  };
+
+  double est = 0.0;
+  for (int32_t i = 0; i < n; i++) {
+    x[i] = 1.0 / double(n);
+  }
+  for (int iter = 0; iter < 5; iter++) {
+    if (!solve(x.data(), y.data())) {
+      return -1.0;
+    }
+    const double e = norm1(y);
+    if (iter > 0 && e <= est) {
+      break;
+    }
+    est = e;
+    for (int32_t i = 0; i < n; i++) {
+      z[i] = y[i] < 0.0 ? -1.0 : 1.0;
+    }
+    /* A is symmetric, so A⁻ᵀ ξ = A⁻¹ ξ. */
+    if (!solve(z.data(), z.data())) {
+      return -1.0;
+    }
+    int32_t j = 0;
+    double zmax = -1.0;
+    double ztx = 0.0;
+    for (int32_t i = 0; i < n; i++) {
+      const double az = std::fabs(z[i]);
+      if (az > zmax) {
+        zmax = az;
+        j = i;
+      }
+      ztx += z[i] * x[i];
+    }
+    /* Hager's test: no unit vector improves on the current x. */
+    if (iter > 0 && zmax <= ztx) {
+      break;
+    }
+    for (int32_t i = 0; i < n; i++) {
+      x[i] = i == j ? 1.0 : 0.0;
+    }
+  }
+  /* Higham's alternative vector guards against the estimator's bad cases. */
+  for (int32_t i = 0; i < n; i++) {
+    const double mag = n > 1 ? 1.0 + double(i) / double(n - 1) : 1.0;
+    x[i] = (i & 1) ? -mag : mag;
+  }
+  if (!solve(x.data(), y.data())) {
+    return -1.0;
+  }
+  const double alt = 2.0 * norm1(y) / (3.0 * double(n));
+  return alt > est ? alt : est;
+}
+
+} // namespace detail
 
 } // namespace litestl::solve

@@ -15,14 +15,14 @@ benchmark baseline.
 | `solve/amd.h` | `amd_order`: the approximate minimum degree fill-reducing ordering |
 | `solve/nd.h` | `nd_order`: the nested dissection ordering (see `supernodal.md`) |
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
-| `solve/supernodal.h` | `analyze_supernodal`: the supernodal symbolic analysis (see `supernodal.md`) |
+| `solve/supernodal.h` | `analyze_supernodal`, the supernodal symbolic analysis, and `SupernodalLdlt`, the multifrontal factorization with `Ldlt`'s interface (see `supernodal.md`) |
 | `solve/gmres.h` | `gmres`: restarted, right-preconditioned GMRES for nonsymmetric systems; `Preconditioner`, `LdltPreconditioner` |
 | `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
 | `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d` (with per-row margins); `smallest_positive_root`, `eigen_sym2`, `project_psd` |
 | `solve/pattern.h` | `Pattern`: the reduced Hessian's sparsity and the fixed gather lists |
 | `solve/assemble.h` | `Assembler`: deterministic energies, gradients, Hessians and step limits; `dot`, `max_abs` |
 | `solve/line_search.h` | `armijo_backtrack` |
-| `solve/linear_solver.h` | `LinearSolver`, the interface strategies factor through, and `LdltSolver` |
+| `solve/linear_solver.h` | `LinearSolver`, the interface strategies factor through, `LdltSolver` and `SupernodalSolver` |
 | `solve/strategy.h` | `Solver`, `SolveOptions`, `StrategyKind`, `Budget`, `SolveReport` |
 
 GMRES is in [GMRES: nonsymmetric systems](#gmres-nonsymmetric-systems). The
@@ -616,6 +616,11 @@ decision.
 - `test_solve_sn_symbolic`: the supernodal symbolic analysis against `Ldlt`'s
   column counts and structures, its maps and arena through a reference
   multifrontal factorization, and a determinism golden. See `supernodal.md`.
+- `test_solve_supernodal`: `SupernodalLdlt` against `Ldlt` on the same
+  permutation (L, D and the first bad pivot), `drop_zeros`, `SupernodalSolver`,
+  and digests of the factor, solutions and `inverse_norm1_estimate`.
+  `test_solve_ldlt`'s shared suite also runs over `SupernodalLdlt`. See
+  `supernodal.md`.
 - `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles;
   `--fill` reports the fill and the work Σc² for AMD, ND and Eigen's AMD;
   `--orderings` times `Ldlt` under AMD and ND (`Auto`'s threshold); `--symbolic`

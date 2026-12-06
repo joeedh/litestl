@@ -3,9 +3,10 @@
 This is the work of `documentation/plans/2026-12-05-supernodal-ldlt.md`, done one
 step at a time. So far it covers step 1, `nd_order` (a deterministic
 nested-dissection ordering, and the orderings `NestedDissection` and `Auto` for
-`Ldlt`), and step 2, the supernodal symbolic analysis. The numeric factorization
-(steps 3–5) is still to come. `documentation/solve.md` covers `Ldlt`, `amd_order`
-and the rest of `solve/`.
+`Ldlt`), step 2, the supernodal symbolic analysis, and step 3, `SupernodalLdlt`,
+the serial multifrontal factorization and solve. Parallelism (step 4) and faster
+kernels (step 5) are still to come. `documentation/solve.md` covers `Ldlt`,
+`amd_order` and the rest of `solve/`.
 
 ## `nd_order` (`solve/nd.h`)
 
@@ -524,3 +525,160 @@ analysis, both given one AMD ordering, on the grid's LSCM and Laplacian systems.
     the slots.
 - **Under AMD,** the top fronts hold about 69% of the work, as in the research
   note's prototype (about 60%).
+
+## The numeric factorization (`SupernodalLdlt`, step 3)
+
+`SupernodalLdlt` (`solve/supernodal.h`, `solve/supernodal_factor.cc`) has
+`Ldlt`'s interface: `analyze`, `factorize(a, shift_rel)`, `compute`,
+`solve(b, x, nrhs)`, `inverse_norm1_estimate`, `info()` and the same statuses.
+`SupernodalSolver` wraps it as a `LinearSolver` named `"supernodal"`.
+
+### `SupernodalOptions`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `pivot_rel`, `pivot_floor_rel` | 2⁻⁴⁰, 2⁻⁶⁰ | The pivot rule, as `LdltOptions'` |
+| `ordering`, `auto_nd_min_nnz` | `Auto`, 2.5·10⁶ | As `LdltOptions'` |
+| `amd`, `nd` | | The orderings' options |
+| `drop_zeros` | false | Leave exact ±0 off-diagonal entries out of the pattern |
+
+### Differences from `Ldlt`
+
+- **`permutation()`** is the ordering composed with the supernodes' postorder.
+  `info().pivot` indexes it; `info().pivot_row` is the row of A, so compare
+  `pivot_row` across the two classes, not `pivot`.
+- **`permutation()` is not a fixed point.** Passed back to `analyze(a, perm)`,
+  it gives a different postorder, so a different (equally valid) factor. To
+  factor two classes on one order, give both the same `amd_order` result.
+- **`nnz_l()`** counts the stored entries: whole supernode blocks, including
+  relaxation's zeros. `nnz_l_structural()` is the true count, as `Ldlt`'s.
+- **`l_values()`** is the column-major blocks, not CSC.
+
+### A front
+
+Supernode s with w columns and m rows (w pivots, then the r = m − w rows below)
+has a front:
+- **The L block** in `lx`, m × w, column-major. It is the front's left columns,
+  and becomes L's columns of s once factored.
+- **The update matrix,** r × r, lower triangle packed by columns, in the arena at
+  `u_work[s]`.
+
+`factorize` handles the supernodes in `sched` order (a postorder). For each one:
+1. Zero the block and the update matrix.
+2. Add A's entries (`asm_dst`/`asm_src`), then the shift on the diagonal.
+3. Extend-add the children's update matrices, in increasing child order.
+4. Factor the w pivots (below).
+5. Move the update matrix down to `u_offset[s]` (memmove).
+
+### The panel kernel (the summation order)
+
+The w pivots are factored right-looking, in panels of `kPanelWidth` = 64
+columns:
+- **Inside a panel,** column k checks its pivot dₖ, keeps the unscaled column
+  (W = L D) in `wcol`, divides by dₖ, then subtracts its products from the
+  panel's later columns one at a time.
+- **Below and right of the panel,** C −= L Wᵀ, in 8 × 4 tiles. Each entry's sum
+  starts at +0.0, adds the products over the panel in column order, and is
+  subtracted once. The tiles read packed copies (`lpack`, `wpack`); packing
+  changes no bit.
+- W is not rounded through D: each product is L(i, k) · W(j, k), with W(j, k)
+  the value before the division.
+
+This order is the definition of the bits. Step 5's kernels must reproduce it
+or change the goldens deliberately.
+
+### Pivots and statuses
+
+Column k's threshold is max(`pivot_rel` · |aₖₖ + shift|, `pivot_floor_rel` ·
+maxᵢ |aᵢᵢ + shift|). A pivot is NotFinite, Singular (|dₖ| ≤ threshold) or
+Indefinite (dₖ < 0), checked in that order.
+
+A front stops at its first bad pivot. Later supernodes whose first column
+comes after it are skipped; the others still run. So `info()` reports the bad
+pivot with the smallest elimination index, the one a column-by-column
+factorization would find.
+
+### The solve
+
+`y = P b`, then:
+1. **Forward,** column by column of L, scattering each column's products into
+   the rows below.
+2. **Divide** by D.
+3. **Backward,** columns in reverse, each one summing its rows in increasing
+   order.
+
+Several right-hand sides are interleaved (`y[k * nrhs + c]`). nrhs 1, 2 and 3
+have their own instantiations; others take a generic path. Each column's
+result has the bits it would have if solved alone.
+
+### `drop_zeros`
+
+With `drop_zeros`, `analyze` needs the values and orders the pattern without
+the exact ±0 off-diagonal entries (`drop_zero_entries`). `factorize` checks the
+dropped positions still hold ±0; if not, it fails with InvalidInput and
+`PatternError::DroppedNonzero`. The factor differs from that of the full
+pattern only in where zeros are stored; the tests check this to a tolerance,
+not bit for bit.
+
+### Determinism
+
+- Serial, only + − × ÷ and comparisons, under the library's strict FP flags
+  (no FMA, `FLT_EVAL_METHOD == 0`, asserted).
+- A caller that changes the FP environment (rounding, flush-to-zero) gets
+  other bits.
+- `test_solve_supernodal`'s golden hashes L and D, the solutions, and
+  `inverse_norm1_estimate`, for five matrices under AMD, including a front of
+  at least 256 rows (full panels and edge tiles). The digests are the same
+  under gcc and clang, in Debug and Release.
+
+## Tests of the numeric factorization
+
+`test_solve_ldlt`'s shared suite runs over both `Ldlt` and `SupernodalLdlt`
+(a template over the factor type):
+- backward error ≤ 2⁻⁴⁰ and agreement with Eigen's `SimplicialLDLT`;
+- the statuses and the first bad pivot (by `pivot_row`), the shift, and
+  invalid input;
+- several right-hand sides bit-identical to one at a time;
+- the given ordering, against `analyze(a, amd_order(a))`.
+
+`test_solve_supernodal` (about 5 s in a gcc Debug build):
+- **Against `Ldlt` on the same permutation:** L and D to 2⁻³⁰, relaxation's
+  padding exactly zero. The matrices: a diagonally dominant one, LSCM, a
+  Laplacian, Tutte on a sphere, and dense 300, 64 and 65 (one front, full and
+  edge panels).
+- **The first bad pivot:** 40 LSCM grids with one to four diagonals set to 0 or
+  −10³. The status, step and row match `Ldlt`'s on the same permutation.
+- **`drop_zeros`:** on LSCM with ARAP-like u–v zeros:
+  - fewer stored entries, and the solution of the full pattern to 2⁻³⁰;
+  - the same permutation and D as given `amd_order` of the dropped pattern;
+  - `DroppedNonzero` when a dropped value becomes nonzero, but not for −0;
+  - InvalidInput without values.
+- **`SupernodalSolver`** through `LinearSolver`.
+- **The golden** (above).
+
+## Measurements (step 3)
+
+`SupernodalLdlt` against `Ldlt` given the same permutation, on the grid's LSCM
+and Laplacian systems, row-major and with the vertices shuffled
+(`relabel_vertices`).
+- **Machine:** an Intel Xeon at 2.1 GHz, gcc 13.3 `-O3`, pinned to one core.
+- **Repeats:** best of 3; at 10⁶, one run (about ±10%).
+- **Ordering:** `Auto`, so AMD at 10⁵ and nested dissection at 10⁶ (master's
+  `NdOptions` at the time: leaf 128, 3 trials).
+- **Solve:** one right-hand side, and three at once.
+
+| | n | Analyze | Factor: `Ldlt` | Factor: supernodal | Speed-up | Solve: `Ldlt` | Solve: supernodal | Solve: 3 at once | Stored L |
+|---|---|---|---|---|---|---|---|---|---|
+| LSCM | 101 246 | 0.09 s | 0.88 s | 0.24 s | 3.7× | 26 ms | 28 ms | 35 ms | 58 MB |
+| LSCM, shuffled | 101 246 | 0.24 s | 1.47 s | 0.36 s | 4.1× | 31 ms | 32 ms | 42 ms | 72 MB |
+| Laplacian | 50 623 | 0.03 s | 0.10 s | 0.04 s | 2.6× | 6 ms | 7 ms | 7 ms | 15 MB |
+| Laplacian, shuffled | 50 623 | 0.07 s | 0.18 s | 0.06 s | 3.0× | 8 ms | 9 ms | 11 ms | 19 MB |
+| LSCM | 1 005 358 | 5.5 s | 35.2 s | 8.1 s | 4.3× | 0.44 s | 0.42 s | 0.51 s | 829 MB |
+| LSCM, shuffled | 1 005 358 | 9.2 s | | 7.1 s | | | 0.37 s | 0.52 s | 809 MB |
+
+- **The factorization** is 2.6–4.3× faster than `Ldlt`'s, serially and with
+  plain C++ kernels. Steps 4 and 5 add threads and wider kernels.
+- **The solve** runs at about `Ldlt`'s speed: it reads L once per right-hand
+  side either way. Three right-hand sides at once cost 1.2–1.5× one.
+- **At 10⁶,** the analysis is mostly the ordering. Nested dissection's speed
+  tuning (#39) makes it faster.

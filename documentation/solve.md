@@ -14,6 +14,7 @@ benchmark baseline.
 | `solve/csr.h` | `CsrView` (a symmetric CSR matrix that doesn't own its arrays), `GeneralCsrView` (a nonsymmetric one), `check_pattern`, `multiply`, `norm_inf` |
 | `solve/amd.h` | `amd_order`: the approximate minimum degree fill-reducing ordering |
 | `solve/ldlt.h` | `Ldlt`: a simplicial LDLᵀ factorization with statuses, regularization and solves |
+| `solve/supernodal.h` | `analyze_supernodal`: the supernodal symbolic analysis (see `supernodal.md`) |
 | `solve/gmres.h` | `gmres`: restarted, right-preconditioned GMRES for nonsymmetric systems; `Preconditioner`, `LdltPreconditioner` |
 | `solve/problem.h` | `Problem` (variable blocks, fixed variables, linear equalities, kinds), `VariableMap`, `ConstraintSet` |
 | `solve/terms.h` | `TermKind` and the CRTP bases `HessianKind`, `ResidualKind`, `GuardKind`; `FlipGuard2d` (with per-row margins); `smallest_positive_root`, `eigen_sym2`, `project_psd` |
@@ -593,8 +594,12 @@ decision.
   - the determinism golden.
 - `test_solve_ldlt_large` (label `long`): LSCM and Laplacian at 2·10⁴ and 10⁵
   triangles; backward error, agreement with Eigen, and fill at most 1.05× Eigen's.
-- `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles, and
-  `--fill` reports only the fill against Eigen's AMD.
+- `test_solve_sn_symbolic`: the supernodal symbolic analysis against `Ldlt`'s
+  column counts and structures, its maps and arena through a reference
+  multifrontal factorization, and a determinism golden. See `supernodal.md`.
+- `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles,
+  `--fill` reports only the fill against Eigen's AMD, and `--symbolic` times the
+  supernodal symbolic analysis.
 - `test_solve_gmres`:
   - a known solution of random nonsymmetric matrices, with each diagonal at a
     random position in its row (n = 1, 7, 300), to 2⁻⁴⁵;

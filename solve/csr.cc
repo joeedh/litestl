@@ -25,21 +25,6 @@ const char *pattern_error_name(PatternError e)
   return "?";
 }
 
-static bool row_contains(const CsrView &a, int32_t row, int32_t col)
-{
-  int32_t lo = a.row_ptr[row], hi = a.row_ptr[row + 1];
-  while (lo < hi) {
-    const int32_t mid = lo + (hi - lo) / 2;
-    if (a.cols[mid] < col) {
-      lo = mid + 1;
-    }
-    else {
-      hi = mid;
-    }
-  }
-  return lo < a.row_ptr[row + 1] && a.cols[lo] == col;
-}
-
 PatternError check_pattern(const CsrView &a)
 {
   if (a.n < 0) {
@@ -70,16 +55,36 @@ PatternError check_pattern(const CsrView &a)
       }
     }
   }
+  if (a.storage == Storage::Upper) {
+    for (int32_t i = 0; i < a.n; i++) {
+      if (a.row_ptr[i + 1] > a.row_ptr[i] && a.cols[a.row_ptr[i]] < i) {
+        return PatternError::LowerEntry;
+      }
+    }
+    return PatternError::None;
+  }
+  /* Rows in order: the entries (i, j), j > i, meet row j's entries below
+   * the diagonal in ascending order, so one cursor per row matches them all
+   * in O(nnz). */
+  util::Vector<int32_t> next;
+  next.resize(size_t(a.n));
+  for (int32_t i = 0; i < a.n; i++) {
+    next[i] = a.row_ptr[i];
+  }
   for (int32_t i = 0; i < a.n; i++) {
     for (int32_t p = a.row_ptr[i]; p < a.row_ptr[i + 1]; p++) {
       const int32_t j = a.cols[p];
-      if (a.storage == Storage::Upper) {
-        if (j < i) {
-          return PatternError::LowerEntry;
+      if (j < i) {
+        if (p >= next[i]) {
+          return PatternError::NotSymmetric;
         }
       }
-      else if (j != i && !row_contains(a, j, i)) {
-        return PatternError::NotSymmetric;
+      else if (j > i) {
+        const int32_t q = next[j];
+        if (q >= a.row_ptr[j + 1] || a.cols[q] != i) {
+          return PatternError::NotSymmetric;
+        }
+        next[j] = q + 1;
       }
     }
   }

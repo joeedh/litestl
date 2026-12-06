@@ -13,6 +13,7 @@ add_library(solve STATIC
   nd.cc
   ldlt.cc
   supernodal.cc
+  supernodal_factor.cc
   gmres.cc
   problem.cc
   terms.cc

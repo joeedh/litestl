@@ -21,6 +21,8 @@ const char *pattern_error_name(PatternError e)
       return "NotSymmetric";
     case PatternError::LowerEntry:
       return "LowerEntry";
+    case PatternError::DroppedNonzero:
+      return "DroppedNonzero";
   }
   return "?";
 }

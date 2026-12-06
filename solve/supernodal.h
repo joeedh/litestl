@@ -1,7 +1,7 @@
 #pragma once
 
-/* Supernodal multifrontal LDLᵀ: the symbolic analysis (step 2 of
- * documentation/plans/2026-12-05-supernodal-ldlt.md). Written from Liu, "The
+/* Supernodal multifrontal LDLᵀ: the symbolic analysis and SupernodalLdlt,
+ * the numeric factorization and solve. Written from Liu, "The
  * multifrontal method for sparse matrix solution" (SIAM Review 34(1), 1992),
  * Gilbert, Ng and Peyton, "An efficient algorithm to compute row and column
  * counts for sparse Cholesky factorization" (SIAM J. Matrix Anal. Appl.
@@ -167,5 +167,140 @@ Status analyze_supernodal(const CsrView &a,
 CsrView drop_zero_entries(const CsrView &a,
                           util::Vector<int32_t> &row_ptr,
                           util::Vector<int32_t> &cols);
+
+struct SupernodalOptions {
+  /** The pivot rule, as LdltOptions'. */
+  double pivot_rel = 0x1p-40;
+  double pivot_floor_rel = 0x1p-60;
+  Ordering ordering = Ordering::Auto;
+  /** Ordering::Auto's threshold, as LdltOptions'. */
+  int64_t auto_nd_min_nnz = 2500000;
+  AmdOptions amd;
+  NdOptions nd;
+  /**
+   * Leave the off-diagonal entries that are exactly ±0 out of the pattern
+   * (documentation/supernodal.md). analyze then needs the values, and orders
+   * the dropped pattern; factorize checks that the dropped positions are
+   * still ±0 (else InvalidInput, PatternError::DroppedNonzero). For values
+   * whose zeros are structural (ARAP's u–v couplings), not for values that
+   * change between factorizations.
+   */
+  bool drop_zeros = false;
+};
+
+/**
+ * Supernodal multifrontal LDLᵀ = P A Pᵀ, with Ldlt's interface and statuses.
+ *
+ * Each front is factored by a right-looking partial LDLᵀ in panels of
+ * kPanelWidth columns. Within a panel, each entry is updated one product at
+ * a time, in column order. Below and right of the panel, each entry
+ * subtracts once the sum of its products over the panel, taken in column
+ * order. A front adds the original entries (and the shift) first, then its
+ * children's update matrices in increasing child order.
+ *
+ * Deterministic: serial, and only + − × ÷ under the library's strict FP
+ * flags, so the bits are the same on every platform. A caller that changes
+ * the floating-point environment (rounding, flush-to-zero) gets other bits.
+ *
+ * permutation() is the final elimination order: the ordering composed with
+ * the supernodes' postorder. info().pivot indexes it; info().pivot_row is the
+ * row of A. A failed factorize reports the bad pivot with the smallest
+ * elimination index, as a column-by-column factorization would.
+ */
+class SupernodalLdlt {
+public:
+  static constexpr int32_t kPanelWidth = 64;
+
+  SupernodalLdlt() = default;
+  explicit SupernodalLdlt(const SupernodalOptions &options) : options_(options) {}
+
+  /** Orders A (options().ordering) and runs the symbolic analysis. Reads only
+   * the pattern, and with drop_zeros the values. */
+  Status analyze(const CsrView &a);
+  /** As analyze, with the caller's ordering: perm[k] is the row of A
+   * eliminated k-th (permutation() may then differ, by the postorder). */
+  Status analyze(const CsrView &a, util::span<const int32_t> perm);
+  /** As Ldlt::factorize. */
+  Status factorize(const CsrView &a, double shift_rel = 0.0);
+  Status compute(const CsrView &a, double shift_rel = 0.0);
+  /** As Ldlt::solve: x may alias b, and each right-hand side gets the same
+   * bits as when solved alone. The order is fixed: forward by columns in
+   * elimination order, each scattering its products; backward in reverse,
+   * each column summing its products in ascending row order. */
+  Status solve(util::span<const double> b, util::span<double> x, int32_t nrhs = 1) const;
+  /** As Ldlt::inverse_norm1_estimate. */
+  double inverse_norm1_estimate() const;
+
+  const SupernodalOptions &options() const
+  {
+    return options_;
+  }
+  const LdltInfo &info() const
+  {
+    return info_;
+  }
+  Status status() const
+  {
+    return factor_status_;
+  }
+  bool analyzed() const
+  {
+    return analyzed_;
+  }
+  int32_t size() const
+  {
+    return sym_.n;
+  }
+  /** L's stored entries below the diagonal, relaxation's zeros included. */
+  int64_t nnz_l() const
+  {
+    return sym_.nnz_l;
+  }
+  /** L's true entries below the diagonal (Ldlt::nnz_l() for permutation()). */
+  int64_t nnz_l_structural() const
+  {
+    return sym_.nnz_l_structural;
+  }
+  util::span<const int32_t> permutation() const
+  {
+    return {sym_.perm.data(), size_t(sym_.n)};
+  }
+  const SupernodalSymbolic &symbolic() const
+  {
+    return sym_;
+  }
+  /** D in elimination order, and L's blocks (SupernodalSymbolic: supernode s
+   * at l_offset[s], m × w column-major, its diagonal block's upper part and
+   * diagonal unused). Valid after a successful factorize. */
+  util::span<const double> d() const
+  {
+    return {d_.data(), size_t(sym_.n)};
+  }
+  util::span<const double> l_values() const
+  {
+    return {lx_.data(), lx_.size()};
+  }
+
+private:
+  Status fail(Status s, PatternError pe = PatternError::None);
+  Status analyze_ordered(const CsrView &a, util::span<const int32_t> perm);
+  bool same_pattern(const CsrView &a) const;
+  template <int kFixed> void solve_kernel(double *y, int32_t nrhs) const;
+
+  SupernodalOptions options_;
+  LdltInfo info_;
+  Status factor_status_ = Status::InvalidInput;
+  bool analyzed_ = false;
+
+  Storage storage_ = Storage::Full;
+  util::Vector<int32_t> a_row_ptr_, a_cols_;
+  util::Vector<int32_t> a_diag_; /* position of a_ii in vals, or -1 */
+
+  SupernodalSymbolic sym_;
+  int32_t max_front_ = 0;
+  util::Vector<double> lx_, d_, arena_;
+  /* factorize's panel workspace. */
+  util::Vector<double> wcol_, lpack_, wpack_;
+};
 
 } // namespace litestl::solve

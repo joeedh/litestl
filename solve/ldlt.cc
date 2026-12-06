@@ -490,74 +490,10 @@ double Ldlt::inverse_norm1_estimate() const
   if (factor_status_ != Status::Ok) {
     return -1.0;
   }
-  const int32_t n = n_;
-  if (n == 0) {
-    return 0.0;
-  }
-  util::Vector<double> x, y, z;
-  x.resize(size_t(n));
-  y.resize(size_t(n));
-  z.resize(size_t(n));
-  auto norm1 = [&](const util::Vector<double> &v) {
-    double s = 0.0;
-    for (int32_t i = 0; i < n; i++) {
-      s += std::fabs(v[i]);
-    }
-    return s;
-  };
-  auto apply = [&](util::Vector<double> &in, util::Vector<double> &out) {
-    return solve({in.data(), size_t(n)}, {out.data(), size_t(n)}) == Status::Ok;
-  };
-
-  double est = 0.0;
-  for (int32_t i = 0; i < n; i++) {
-    x[i] = 1.0 / double(n);
-  }
-  for (int iter = 0; iter < 5; iter++) {
-    if (!apply(x, y)) {
-      return -1.0;
-    }
-    const double e = norm1(y);
-    if (iter > 0 && e <= est) {
-      break;
-    }
-    est = e;
-    for (int32_t i = 0; i < n; i++) {
-      z[i] = y[i] < 0.0 ? -1.0 : 1.0;
-    }
-    /* A is symmetric, so A⁻ᵀ ξ = A⁻¹ ξ. */
-    if (!apply(z, z)) {
-      return -1.0;
-    }
-    int32_t j = 0;
-    double zmax = -1.0;
-    double ztx = 0.0;
-    for (int32_t i = 0; i < n; i++) {
-      const double az = std::fabs(z[i]);
-      if (az > zmax) {
-        zmax = az;
-        j = i;
-      }
-      ztx += z[i] * x[i];
-    }
-    /* Hager's test: no unit vector improves on the current x. */
-    if (iter > 0 && zmax <= ztx) {
-      break;
-    }
-    for (int32_t i = 0; i < n; i++) {
-      x[i] = i == j ? 1.0 : 0.0;
-    }
-  }
-  /* Higham's alternative vector guards against the estimator's bad cases. */
-  for (int32_t i = 0; i < n; i++) {
-    const double mag = n > 1 ? 1.0 + double(i) / double(n - 1) : 1.0;
-    x[i] = (i & 1) ? -mag : mag;
-  }
-  if (!apply(x, y)) {
-    return -1.0;
-  }
-  const double alt = 2.0 * norm1(y) / (3.0 * double(n));
-  return alt > est ? alt : est;
+  const size_t n = size_t(n_);
+  return detail::inverse_norm1_estimate(n_, [&](const double *in, double *out) {
+    return solve({in, n}, {out, n}) == Status::Ok;
+  });
 }
 
 } // namespace litestl::solve

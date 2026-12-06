@@ -14,6 +14,8 @@
 namespace litestl::platform {
 int cpu_core_count();
 int max_thread_count();
+/** Whether the CPU and the OS support AVX2. False except on x86-64. */
+bool cpu_has_avx2();
 
 /**
  * Puts the calling thread in the default floating-point environment (round to

@@ -62,9 +62,9 @@ good"). Paraphrased:
 **Third-party code.** The owner's rule: SuiteSparse (CHOLMOD, METIS) and OpenBLAS may be
 used **to test algorithms quickly, offline only**. litestl must not depend on them in any
 build or CI job, because of the build and CI cost sculptcore pays to keep such
-dependencies current. The owner named sculptcore's prebuilt deps. This plan reads the
-rule as also allowing a session to install METIS (`libmetis-dev`) in its own sandbox,
-for an offline benchmark outside the repo.
+dependencies current. The owner named sculptcore's prebuilt deps, and confirmed
+(2026-12-05, "both choices sound good") that a session may also install METIS
+(`libmetis-dev`) in its own sandbox, for an offline benchmark outside the repo.
 
 ## 3. Constraints
 
@@ -370,7 +370,8 @@ vertices. The session generates them in `tests/solve_test_matrices.h` (step 1).
 - **Pivot k is bad when** |d_k| ≤ max(`pivot_rel`·|a_kk + σ|, `pivot_floor_rel`·max_i
   |a_ii + σ|).
   - σ is the shift.
-  - `pivot_rel` = 2⁻⁴⁰ (unchanged); `pivot_floor_rel` = 2⁻⁶⁰ (new).
+  - `pivot_rel` = 2⁻⁴⁰ (unchanged); `pivot_floor_rel` = 2⁻⁶⁰ (new; the owner confirmed
+    it, 2026-12-05).
   - The floor keeps a meaning for columns with a zero or missing diagonal, and bounds
     how ill-conditioned a matrix can be and still be accepted.
   - A bad pivot with d_k > 0, or |d_k| below the threshold, is `Singular`. A negative

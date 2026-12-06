@@ -3,9 +3,9 @@
 This is the work of `documentation/plans/2026-12-05-supernodal-ldlt.md`, done one
 step at a time. So far it covers step 1, `nd_order` (a deterministic
 nested-dissection ordering, and the orderings `NestedDissection` and `Auto` for
-`Ldlt`), step 2, the supernodal symbolic analysis, and step 3, `SupernodalLdlt`,
-the serial multifrontal factorization and solve. Parallelism (step 4) and faster
-kernels (step 5) are still to come. `documentation/solve.md` covers `Ldlt`,
+`Ldlt`), step 2, the supernodal symbolic analysis, step 3, `SupernodalLdlt`,
+the multifrontal factorization and solve, and step 4, parallelism in the
+factorization and in `nd_order`. Faster kernels (step 5) are still to come. `documentation/solve.md` covers `Ldlt`,
 `amd_order` and the rest of `solve/`.
 
 ## `nd_order` (`solve/nd.h`)
@@ -102,7 +102,9 @@ vertex-separator refinement. No code or structure comes from METIS or CHOLMOD.
 - Every sort has unique keys, or sorts distinct integers. The heap keys pack
   (gain, push count), so the order of pops depends only on the pushes, whatever
   the standard library's heap does.
-- No `Map` or `Set` is iterated. Everything runs serially.
+- No `Map` or `Set` is iterated.
+- Parts may be dissected in parallel (step 4, "Parallelism" below); each part's
+  ordering is computed from its own vertices, so the result is the serial one.
 - `test_solve_nd`'s digest is the same under gcc 13 (Debug and Release) and
   clang 18 (Debug).
 
@@ -700,10 +702,11 @@ not bit for bit.
 
 ### Determinism
 
-- Serial, only + − × ÷ and comparisons, under the library's strict FP flags
-  (no FMA, `FLT_EVAL_METHOD == 0`, asserted).
-- A caller that changes the FP environment (rounding, flush-to-zero) gets
-  other bits.
+- Only + − × ÷ and comparisons, under the library's strict FP flags (no FMA,
+  `FLT_EVAL_METHOD == 0`, asserted).
+- Since step 4, the factorization, the solve and the estimate run in the
+  default FP environment whatever the caller's (`platform::ScopedDefaultFpEnv`,
+  "Parallelism" below).
 - `test_solve_supernodal`'s golden hashes L and D, the solutions, and
   `inverse_norm1_estimate`, for five matrices under AMD, including a front of
   at least 256 rows (full panels and edge tiles). The digests are the same
@@ -761,3 +764,135 @@ and Laplacian systems, row-major and with the vertices shuffled
 - **At 10⁶,** the analysis is mostly the ordering. Under step 1's ND defaults
   (leaf 128, 3 trials), the row-major analysis took 5.5 s and the factor 8.1 s
   (829 MB): the tuned ordering costs 3% more fill and saves 2.2 s.
+
+## Parallelism (step 4)
+
+Threads change no bit: the factor, the solutions and `nd_order`'s permutation
+are the serial ones at any thread count. Parallelism partitions outputs; it
+never splits a sum, and no atomic touches a value.
+
+### Threads
+
+- **The pool:** `util/task.h`'s worker pool, through `parallel_for_dynamic`.
+  Workers take the next unclaimed item, so items of uneven size balance. Which
+  worker runs an item only picks its scratch space.
+- **`max_threads`** (`SupernodalOptions`, `NdOptions`): 0 uses the pool's
+  workers (the machine's cores, at most `LITESTL_WORKERS_COUNT`). For the
+  ordering, `SupernodalOptions::max_threads` also caps `nd`'s.
+- **Inside a pool task,** everything runs serially, as `parallel_for_chunks`
+  does, so callers may factor from pool tasks.
+- **The FP environment:** `factorize`, `solve`, `inverse_norm1_estimate` and
+  `nd_order` run in the default environment (round to nearest, no FTZ or DAZ)
+  whatever the caller's, on the calling thread and in every pool item
+  (`platform::ScopedDefaultFpEnv`). Pool threads keep the environment of the
+  thread that started the pool, so each item sets its own.
+
+### `nd_order`
+
+- **Rounds.** While there are fewer than 4 parts per worker, each round
+  bisects every part once. After that, or for a part under 1/(4 · workers) of
+  the graph, a worker orders the part to the end.
+- **Why the result is the serial one.** Every part owns a range of the
+  compressed vertices and a range of output positions, set by its parent. Its
+  ordering reads only its own vertices. The workers share the graphs read-only
+  and keep their own scratch (`loc_` and `oloc_` became per worker). `NdInfo`'s
+  counts are summed and the depth is the maximum. The trace is sorted by
+  position in every path.
+- **`parallel_min`** (20 000 compressed vertices): smaller graphs are ordered
+  serially. Tests set 0.
+
+### The factorization
+
+1. **The tasks** (the schedule's subtrees) run on any worker, largest first.
+   Each worker has its own scratch stack of `task_arena` doubles and its own
+   panel buffers, and a task's roots write their own slots in the top arena.
+   The arena is `top_arena + workers · task_arena`.
+2. **The top fronts** run in order on the calling thread, with each large front
+   split across the workers:
+   - **the rows below each panel** in chunks of 2 · `chunk_columns` rows. Each
+     chunk works on a private copy and writes it back once, so chunks share no
+     cache line but at their ends; each entry gets the same operations in the
+     same order as column by column;
+   - **the trailing update** in chunks of `chunk_columns` columns;
+   - **the extend-add** of a large child in chunks of its columns. The
+     children still go in order, and each child column adds to one front
+     column.
+3. **With one task** (a matrix under `task_min_work`, or one heavy front), the
+   task's own large fronts are split the same way.
+
+**The first bad pivot.** A task stops at its first bad pivot; its later
+supernodes come later in elimination order. The smallest over the tasks then
+skips the top fronts after it, as serially. So the status and pivot are the
+serial ones, while the contents of a failed factor differ.
+
+### Test-only overrides
+
+None of these changes a bit; tests lower them so that small matrices run the
+parallel paths.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `SupernodalOptions::task_min_work` | 2²⁴ | Below this total work the schedule is one task |
+| `SupernodalOptions::chunk_min_work` | 2²¹ | Trailing updates of at least this many multiply-adds are split |
+| `SupernodalOptions::chunk_columns` | 64 | Columns per trailing-update chunk; rows per panel chunk are twice this |
+| `NdOptions::parallel_min` | 20 000 | Graphs of fewer compressed vertices are ordered serially |
+
+## Tests of parallelism
+
+- **`test_solve_supernodal`'s golden** gives the same three digests:
+  - serially;
+  - at 1, 2 and 8 threads with every override at its smallest (each matrix
+    split into many tasks, every trailing update in 4-column chunks);
+  - with one task and chunked fronts;
+  - from inside a pool task;
+  - with the caller's rounding mode upward, and on x86 FTZ and DAZ set.
+- **Subnormal values:** a matrix scaled into the subnormal range factors to
+  the same bits with the caller's FTZ and DAZ set (x86).
+- **The first bad pivot** in parallel matches the serial status, step, row and
+  value on the 40 planted cases.
+- **`test_solve_nd`:** the permutation, info and trace at 1, 2, 3 and 8 threads
+  with `parallel_min` 0 equal the serial ones; the same from inside a pool
+  task; the golden (unchanged) at 1, 2 and 8 threads.
+- **ThreadSanitizer** (gcc, `-fsanitize=thread`, not in CI) reports nothing on
+  either test.
+
+## Measurements (step 4)
+
+`SupernodalLdlt` on the grid's LSCM systems at 1, 2 and 4 threads (`max_threads`),
+row-major and shuffled; the factor's bits were identical at every thread count.
+- **Machine:** the 4-core Xeon VM at 2.1 GHz, gcc 13.3 `-O3`. It has no 8
+  cores, so G4's 8-thread target is left to the owner's machine.
+- **Repeats:** best of 5 at 10⁵, of 2 at 10⁶. Between runs the times vary by
+  up to ±30% at 10⁵ and ±10% at 10⁶.
+- **Analyze** includes the ordering: AMD at 10⁵, nested dissection at 10⁶.
+
+| | n | Threads | Analyze | Factor | Factor speed-up |
+|---|---|---|---|---|---|
+| LSCM | 101 246 | 1 | 0.09 s | 0.35 s | |
+| | | 2 | 0.09 s | 0.17 s | 2.1× |
+| | | 4 | 0.06 s | 0.12 s | 2.9× |
+| LSCM, shuffled | 101 246 | 1 | 0.18 s | 0.39 s | |
+| | | 2 | 0.17 s | 0.22 s | 1.8× |
+| | | 4 | 0.12 s | 0.14 s | 2.8× |
+| LSCM | 1 005 358 | 1 | 3.24 s | 7.70 s | |
+| | | 2 | 2.24 s | 4.76 s | 1.6× |
+| | | 4 | 1.80 s | 2.73 s | 2.8× |
+| LSCM, shuffled | 1 005 358 | 1 | 6.53 s | 7.16 s | |
+| | | 2 | 4.45 s | 3.87 s | 1.9× |
+| | | 4 | 3.61 s | 2.36 s | 3.0× |
+
+`nd_order` alone at 10⁶ (one run each): 2.55 s at 1 thread, 1.73 s at 2 and
+1.12 s at 4 row-major; 5.36, 3.48 and 2.50 s shuffled.
+
+- **At 10⁶,** 4 threads factor 2.8–3.0× faster than 1 (an earlier run gave
+  3.1×). The top fronts hold about 62–69% of the work and run with their
+  panels, trailing updates and extend-adds split, so 8 threads should pass
+  G4's 3×. That needs a machine with 8 cores to confirm.
+- **At 10⁵,** each top front is small (the largest has 726 rows), so each
+  parallel call holds a few dozen items of 50–200 µs, and waking the pool
+  costs about 50 µs per call. In that root front, timed alone, 4 threads sped
+  the trailing updates up 1.8× and the panels' rows 1.1×; each row chunk ran
+  about 1.7× slower than serially. The rest of the front (diagonal blocks,
+  zeroing, assembly) is serial. Step 5's kernels change these costs.
+- **The ordering** runs its first bisection serially, as well as the
+  compression and the pattern check: about 2.3× at 4 threads.

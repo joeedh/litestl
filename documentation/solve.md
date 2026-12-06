@@ -611,14 +611,17 @@ decision.
   triangles; backward error, agreement with Eigen, and fill at most 1.05× Eigen's.
 - `test_solve_nd`: `nd_order` on edge cases and the plan's meshes. Every
   recorded separator separates its halves; Upper and Full storage give the same
-  ordering; `Ldlt` under `NestedDissection` and `Auto`; a determinism golden.
+  ordering; `Ldlt` under `NestedDissection` and `Auto`; the same ordering at 1,
+  2, 3 and 8 threads; a determinism golden.
   See `supernodal.md`.
 - `test_solve_sn_symbolic`: the supernodal symbolic analysis against `Ldlt`'s
   column counts and structures, its maps and arena through a reference
   multifrontal factorization, and a determinism golden. See `supernodal.md`.
 - `test_solve_supernodal`: `SupernodalLdlt` against `Ldlt` on the same
   permutation (L, D and the first bad pivot), `drop_zeros`, `SupernodalSolver`,
-  and digests of the factor, solutions and `inverse_norm1_estimate`.
+  and digests of the factor, solutions and `inverse_norm1_estimate`, the same
+  serially, at 1, 2 and 8 threads, inside a pool task and under the caller's
+  FTZ or rounding mode.
   `test_solve_ldlt`'s shared suite also runs over `SupernodalLdlt`. See
   `supernodal.md`.
 - `bench_ldlt` (not a ctest): the table above; `--xl` adds 10⁶ triangles;

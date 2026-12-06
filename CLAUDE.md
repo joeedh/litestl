@@ -176,7 +176,7 @@ C++ reflection / type-description layer; see
   separators and pins its digest. `test_solve_sn_symbolic` checks the supernodal
   symbolic analysis against `Ldlt` and pins its digest. `test_solve_supernodal`
   checks `SupernodalLdlt` against `Ldlt` and pins digests of its factor,
-  solutions and estimate; `test_solve_ldlt`'s shared suite runs over both
+  solutions and estimate, the same at 1, 2 and 8 threads; `test_solve_ldlt`'s shared suite runs over both
   (`documentation/supernodal.md`). See `documentation/solve.md`.
 - Attribute columns: see `documentation/attributes.md` for the copy-on-write,
   reference-invalidation and threading rules. `test_attr_model` is the

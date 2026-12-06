@@ -57,6 +57,18 @@ good"). Paraphrased:
    G4 is litestl's share of them.
 6. **The ordering's quality bar** is within 10 % of METIS's work (Σ c², §4.1) on the
    sphere matrices (§6, step 1's acceptance).
+   - **Amended 2026-12-06, after #39's speed tuning.** The owner chose "Tune for speed"
+     (the fastest setting within 1.10–1.15× of METIS's work, aiming for about 2 s at
+     10⁶), then accepted these bars for `NdOptions`' defaults ("Yes lets go with your
+     recommendation for 2"):
+     - **10⁶:** every grid and sphere matrix ≤ 1.10× METIS's work, on both numberings
+       (unchanged for the sphere).
+     - **10⁵:** every grid and sphere matrix ≤ 1.15×, on both numberings. This replaces
+       step 1's 1.05× per grid matrix and 1.10× sphere geometric mean.
+   - **Why 10⁵ may be looser:** `Auto` orders a 10⁵ system with AMD (LSCM at 10⁵ has
+     about 0.75 M upper entries, under `auto_nd_min_nnz` = 2.5 M), so ND's quality at
+     that size reaches UberTopo only through an explicit `Ordering::NestedDissection`.
+   - #39's defaults (leaf 512, 1 trial) meet both: worst 1.100 at 10⁶, 1.146 at 10⁵.
 7. **No Relaxed mode.**
 
 **Third-party code.** The owner's rule: SuiteSparse (CHOLMOD, METIS) and OpenBLAS may be
@@ -474,6 +486,9 @@ here.
       work.
     - **Sphere at 10⁵:** the geometric mean of the four ≤ 1.10×.
     - **Grid:** each ≤ 1.05×.
+    - These were step 1's bars, met with leaf 128 and 3 trials. The defaults since #39
+      answer to owner decision 6 as amended (§2): ≤ 1.10× at 10⁶ and ≤ 1.15× at 10⁵,
+      every matrix.
     - Record the table, and check it against §4.2's reference figures.
     - If METIS can't be installed, use §4.2's METIS column. Say so in the PR.
   - **Time,** best of 3 by §7:
@@ -553,8 +568,10 @@ here.
   - G4's 8× is met.
 - **Measure:**
   - `SupernodalLdlt` against `Ldlt` at n = 10² to 10⁴, for owner decision 1;
-  - `Auto`'s threshold again, now with the supernodal factor.
-  - Record both in `documentation/supernodal.md`.
+  - `Auto`'s threshold again, now with the supernodal factor, on shuffled numbering;
+  - ND's quality with its defaults, against owner decision 6 as amended (§2), if
+    anything in steps 4–5 changes the ordering.
+  - Record them in `documentation/supernodal.md`.
 
 **Step 7: the default (after UberTopo's step 6).**
 - **Work:**

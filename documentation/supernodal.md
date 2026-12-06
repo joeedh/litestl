@@ -967,3 +967,62 @@ the default, takes the widest the CPU has. Every kernel gives the same bits.
   digests; an optimized Windows build is checked by the owner's `vs-clang`
   Release run of the golden (G3).
 
+## Measurements (step 5)
+
+- **Machine:** the 4-core Xeon VM at 2.1 GHz, gcc 13.3 `-O3`, one thread
+  pinned to one core unless stated.
+- **Protocol (§7 of the plan):** one binary, candidates interleaved, best of
+  3. Between runs the times vary by up to ±30%.
+- **Matrices:** the plan's meshes (`bench_ldlt`'s grid and sphere), row-major
+  and shuffled (`--shuffle 1`).
+
+### G4: one thread against `Ldlt` with AMD
+
+`factorize` alone on the 707 × 707 grid's LSCM system (n = 1 002 524).
+`SupernodalLdlt` orders by nested dissection (`Auto`); `Ldlt` by AMD. The
+three kernels' factors were identical.
+
+| | `Ldlt` + AMD | Portable | SSE2 | AVX2 |
+|---|---|---|---|---|
+| Row-major | 92.5 s | 7.49 s (12.3×) | 6.71 s (13.8×) | 3.63 s (25.5×) |
+| Shuffled | 104.7 s | 7.08 s (14.8×) | 6.09 s (17.2×) | 3.94 s (26.6×) |
+
+- **G4's 8× is met** with the SSE2 kernel: 13.8× row-major, 17.2× shuffled.
+- **The trailing update** does 2.96·10¹⁰ multiply-adds here: 4.4·10⁹ per
+  second for the whole SSE2 factor, 8.2·10⁹ for AVX2. Without FMA, SSE2 does
+  at most two per cycle and AVX2 four, so both are bound by the clock. The
+  portable kernel, which gcc vectorizes with SSE2, is 10–15% slower than the
+  explicit SSE2 one.
+- **Before step 5,** the same factor took 8.6–8.8 s (one run each).
+- **`Ldlt`'s time depends on the grid's size:** AMD's fill is 1.23·10⁸ on the
+  707² grid but 1.03·10⁸ on the 708² one, where `Ldlt` took 47 s.
+
+### Small systems (owner decision 1)
+
+`bench_ldlt --supernodal` at 10² to 10⁴ triangles: `SupernodalLdlt` and `Ldlt`
+both with AMD, the AVX2 kernel, one thread. Operations under 20 ms are
+repeated and averaged. The table gives `Ldlt`'s time over the supernodal
+one's for analyze plus factorize, row-major / shuffled; above 1 the supernodal
+factor is faster.
+
+| Matrix (n at each size) | 10² | 3·10² | 10³ | 3·10³ | 10⁴ |
+|---|---|---|---|---|---|
+| grid lscm (124 … 10 078) | 0.57 / 0.55 | 0.63 / 0.61 | 1.06 / 1.01 | 1.62 / 1.26 | 2.46 / 2.16 |
+| sphere lscm (88 … 9 898) | 0.52 / 0.51 | 0.70 / 0.54 | 0.92 / 1.31 | 1.43 / 1.30 | 2.11 / 1.98 |
+| grid tuttesym (36 … 4 761) | 0.40 / 0.41 | 0.51 / 0.48 | 0.49 / 0.60 | 0.87 / 0.67 | 1.30 / 1.15 |
+| sphere tuttesym (36 … 4 851) | 0.42 / 0.40 | 0.54 / 0.49 | 0.47 / 0.62 | 0.87 / 0.83 | 1.16 / 1.08 |
+
+- **The crossover** is near 10⁴ entries in A's upper triangle: n ≈ 1 000 for
+  LSCM, 3 000–5 000 for `tuttesym`. Below it the supernodal factor is up to
+  2.5× slower.
+- **In absolute terms** the loss is small: 71 µs against 40 µs for the
+  124-unknown grid LSCM, 2.0 ms against 1.4 ms for the 1 369-unknown
+  shuffled `tuttesym`.
+- **Where:** `analyze`. The supernodal analysis (postorder, column counts,
+  supernodes, row structures, maps, schedule) costs about twice `Ldlt`'s
+  symbolic analysis at these sizes, spread over many small passes and
+  allocations. `factorize` is already faster than `Ldlt`'s from about 300
+  unknowns.
+- **The solve** is 0.45–0.77× `Ldlt`'s speed below 500 unknowns, about even
+  at 10⁴ for LSCM and 0.75–0.9× for `tuttesym`.
+

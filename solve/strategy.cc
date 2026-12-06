@@ -399,8 +399,8 @@ namespace {
 
 bool same_ldlt_options(const LdltOptions &a, const LdltOptions &b)
 {
-  return a.pivot_rel == b.pivot_rel && a.ordering == b.ordering &&
-         a.amd.dense_alpha == b.amd.dense_alpha;
+  return a.pivot_rel == b.pivot_rel && a.pivot_floor_rel == b.pivot_floor_rel &&
+         a.ordering == b.ordering && a.amd.dense_alpha == b.amd.dense_alpha;
 }
 
 } // namespace

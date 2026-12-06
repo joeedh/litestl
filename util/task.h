@@ -459,6 +459,12 @@ inline bool in_pool_worker()
   return detail::tl_in_pool_worker;
 }
 
+/** The pool's worker count (the machine's cores, at most LITESTL_WORKERS_COUNT). */
+inline int pool_worker_count()
+{
+  return detail::pool.worker_count();
+}
+
 /**
  * Overrides, for the calling thread, how many bands parallel_for splits work
  * into (normally the worker count, which depends on the machine). Clamped to
@@ -520,6 +526,57 @@ void parallel_for_chunks(util::IndexRange range, int chunk, Callback cb)
       [&](IndexRange ks) {
         for (int k : ks) {
           run_chunk(k);
+        }
+      },
+      1);
+}
+
+/**
+ * How many workers parallel_for_dynamic uses for @p max_threads (0: the
+ * pool's worker count): 1 from inside a pool worker, else at most
+ * LITESTL_WORKERS_COUNT.
+ */
+inline int parallel_worker_count(int max_threads)
+{
+  if (in_pool_worker()) {
+    return 1;
+  }
+  const int n = max_threads > 0 ? max_threads : pool_worker_count();
+  return std::clamp(n, 1, LITESTL_WORKERS_COUNT);
+}
+
+/**
+ * Runs cb(worker, item) once for each item in [0, nitems). Each of @p workers
+ * workers (worker 0 is the calling thread) takes the next unclaimed item, so
+ * uneven items balance. Which worker runs an item depends on timing: an
+ * item's result may depend on the item alone, and the worker index only picks
+ * scratch space. Serial, on worker 0, for one worker or from inside a pool
+ * worker. Size scratch with parallel_worker_count().
+ *
+ * @p cb signature: `[&](int worker, int item) {}`
+ */
+template <typename Callback> void parallel_for_dynamic(int nitems, int workers, Callback cb)
+{
+  workers = (std::min)(workers, nitems);
+  if (workers <= 1 || in_pool_worker()) {
+    for (int i = 0; i < nitems; i++) {
+      cb(0, i);
+    }
+    return;
+  }
+  std::atomic<int> next{0};
+  ScopedBandCount bands(workers);
+  /* The caller runs the last band, so it is worker 0. */
+  parallel_for(
+      util::IndexRange(0, workers),
+      [&](util::IndexRange r) {
+        for (int b : r) {
+          const int w = workers - 1 - b;
+          for (int i = next.fetch_add(1, std::memory_order_relaxed); i < nitems;
+               i = next.fetch_add(1, std::memory_order_relaxed))
+          {
+            cb(w, i);
+          }
         }
       },
       1);

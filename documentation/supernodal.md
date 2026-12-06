@@ -621,6 +621,7 @@ analysis, both given one AMD ordering, on the grid's LSCM and Laplacian systems.
 | `ordering`, `auto_nd_min_nnz` | `Auto`, 2.5·10⁶ | As `LdltOptions'` |
 | `amd`, `nd` | | The orderings' options |
 | `drop_zeros` | false | Leave exact ±0 off-diagonal entries out of the pattern |
+| `kernel` | `Auto` | The dense kernels (step 5); changes no bit |
 
 ### Differences from `Ldlt`
 
@@ -664,8 +665,8 @@ columns:
 - W is not rounded through D: each product is L(i, k) · W(j, k), with W(j, k)
   the value before the division.
 
-This order is the definition of the bits. Step 5's kernels must reproduce it
-or change the goldens deliberately.
+This order is the definition of the bits. Step 5's SIMD kernels reproduce it
+("Kernels" below).
 
 ### Pivots and statuses
 
@@ -690,6 +691,10 @@ factorization would find.
 Several right-hand sides are interleaved (`y[k * nrhs + c]`). nrhs 1, 2 and 3
 have their own instantiations; others take a generic path. Each column's
 result has the bits it would have if solved alone.
+
+Since step 5, both passes gather each supernode's rows below its block into a
+contiguous buffer, run dense loops over the block, and (forward) scatter them
+back. Each entry gets the same operations in the same order as before.
 
 ### `drop_zeros`
 
@@ -920,3 +925,141 @@ repository.
   3.42 s, an outlier.
 - **At 10⁵** the factor takes 0.150 s at 1 thread and 0.054 s at 8 (2.8×),
   and gains nothing beyond 8.
+
+## Kernels (step 5)
+
+`SupernodalOptions::kernel` picks the factorization's dense kernels. `Auto`,
+the default, takes the widest the CPU has. Every kernel gives the same bits.
+
+| Kernel | Runs on | Trailing update (8 × 4 tiles) | Rows below a panel |
+|---|---|---|---|
+| `Portable` | everything; the only kernel off x86-64 | plain C++; the compiler may vectorize it | column by column |
+| `Sse2` | x86-64 | two passes of 4 × 4, eight 2-wide accumulators | blocks of 8 rows |
+| `Avx2` | x86-64 with AVX2 (`platform::cpu_has_avx2`) | eight 4-wide accumulators | blocks of 16 rows |
+
+- **Why the bits agree.** SIMD runs only across entries, so a lane computes
+  what the portable code computes for that entry. There is no FMA: no
+  `-mfma`, no FMA intrinsic, and `solve/`'s `-ffp-contract=off` still applies.
+- **The rows below a panel.** The portable kernel updates them column by
+  column, as in step 3. The SIMD kernels take each panel column in turn over
+  a block of rows held in registers: entry (i, j) subtracts x(i, k) · w(j, k)
+  for k = 0, …, j − 1 in order, is copied to W, and is divided by dⱼ. Those
+  are the same operations in the same order.
+- **Compilation.** The AVX2 kernels carry `__attribute__((target("avx2")))`
+  on gcc and clang, not a flag for the file, so no shared inline function
+  gets an AVX2 copy. MSVC compiles AVX intrinsics without a flag; the kernels
+  call `_mm256_zeroupper` before calling SSE code.
+- **A kernel the build or CPU lacks** falls back to the widest below it
+  (`SupernodalLdlt::kernel_for`): `Avx2` becomes `Sse2` without AVX2, and
+  every kernel becomes `Portable` off x86-64. AArch64 has no NEON kernel; it
+  runs the portable one.
+- **Packing** for the trailing update copies whole blocks of 8 or 4 rows.
+
+## Tests of the kernels
+
+- **`test_solve_supernodal`'s golden** gives the same three digests under each
+  kernel this build and CPU have: serially, and at 2 threads with every
+  trailing update in 4-column chunks (8-row panel chunks, so the SIMD kernels'
+  short row blocks run too). CI's x86-64 machines have AVX2, so every CI job
+  runs all three kernels. It also checks that `Auto` resolves as `Avx2` does.
+- **MSVC:** no build passes `/arch:AVX2`, so only the AVX2 kernels' own
+  intrinsics use AVX. The windows-msvc job (Debug) checks every kernel's
+  digests; an optimized Windows build is checked by the owner's `vs-clang`
+  Release run of the golden (G3).
+
+## Measurements (step 5)
+
+- **Machine:** the 4-core Xeon VM at 2.1 GHz, gcc 13.3 `-O3`, one thread
+  pinned to one core unless stated.
+- **Protocol (§7 of the plan):** one binary, candidates interleaved, best of
+  3. Between runs the times vary by up to ±30%.
+- **Matrices:** the plan's meshes (`bench_ldlt`'s grid and sphere), row-major
+  and shuffled (`--shuffle 1`).
+
+### G4: one thread against `Ldlt` with AMD
+
+`factorize` alone on the 707 × 707 grid's LSCM system (n = 1 002 524).
+`SupernodalLdlt` orders by nested dissection (`Auto`); `Ldlt` by AMD. The
+three kernels' factors were identical.
+
+| | `Ldlt` + AMD | Portable | SSE2 | AVX2 |
+|---|---|---|---|---|
+| Row-major | 92.5 s | 7.49 s (12.3×) | 6.71 s (13.8×) | 3.63 s (25.5×) |
+| Shuffled | 104.7 s | 7.08 s (14.8×) | 6.09 s (17.2×) | 3.94 s (26.6×) |
+
+- **G4's 8× is met** with the SSE2 kernel: 13.8× row-major, 17.2× shuffled.
+- **The trailing update** does 2.96·10¹⁰ multiply-adds here: 4.4·10⁹ per
+  second for the whole SSE2 factor, 8.2·10⁹ for AVX2. Without FMA, SSE2 does
+  at most two per cycle and AVX2 four, so both are bound by the clock. The
+  portable kernel, which gcc vectorizes with SSE2, is 10–15% slower than the
+  explicit SSE2 one.
+- **Before step 5,** the same factor took 8.6–8.8 s (one run each).
+- **`Ldlt`'s time depends on the grid's size:** AMD's fill is 1.23·10⁸ on the
+  707² grid but 1.03·10⁸ on the 708² one, where `Ldlt` took 47 s.
+
+### The solve
+
+At 10⁶ (shuffled grid LSCM, one right-hand side) the gathered solve takes
+0.35–0.36 s, against 0.42–0.43 s before step 5, with the same bits. The
+backward pass is still a chain of dependent subtractions per column. Taking
+each supernode's rows below its block first, for several columns at once,
+measured 12% faster at 2·10⁵, but it changes the solutions' bits, so it is
+not done.
+
+### Small systems (owner decision 1)
+
+`bench_ldlt --supernodal` at 10² to 10⁴ triangles: `SupernodalLdlt` and `Ldlt`
+both with AMD, the AVX2 kernel, one thread. Operations under 20 ms are
+repeated and averaged. The table gives `Ldlt`'s time over the supernodal
+one's for analyze plus factorize, row-major / shuffled; above 1 the supernodal
+factor is faster.
+
+| Matrix (n at each size) | 10² | 3·10² | 10³ | 3·10³ | 10⁴ |
+|---|---|---|---|---|---|
+| grid lscm (124 … 10 078) | 0.57 / 0.55 | 0.63 / 0.61 | 1.06 / 1.01 | 1.62 / 1.26 | 2.46 / 2.16 |
+| sphere lscm (88 … 9 898) | 0.52 / 0.51 | 0.70 / 0.54 | 0.92 / 1.31 | 1.43 / 1.30 | 2.11 / 1.98 |
+| grid tuttesym (36 … 4 761) | 0.40 / 0.41 | 0.51 / 0.48 | 0.49 / 0.60 | 0.87 / 0.67 | 1.30 / 1.15 |
+| sphere tuttesym (36 … 4 851) | 0.42 / 0.40 | 0.54 / 0.49 | 0.47 / 0.62 | 0.87 / 0.83 | 1.16 / 1.08 |
+
+- **The crossover** is near 10⁴ entries in A's upper triangle: n ≈ 1 000 for
+  LSCM, 3 000–5 000 for `tuttesym`. Below it the supernodal factor is up to
+  2.5× slower.
+- **In absolute terms** the loss is small: 71 µs against 40 µs for the
+  124-unknown grid LSCM, 2.0 ms against 1.4 ms for the 1 369-unknown
+  shuffled `tuttesym`.
+- **Where:** `analyze`. The supernodal analysis (postorder, column counts,
+  supernodes, row structures, maps, schedule) costs about twice `Ldlt`'s
+  symbolic analysis at these sizes, spread over many small passes and
+  allocations. `factorize` is already faster than `Ldlt`'s from about 300
+  unknowns.
+- **The solve** is 0.45–0.77× `Ldlt`'s speed below 500 unknowns, about even
+  at 10⁴ for LSCM and 0.75–0.9× for `tuttesym`.
+
+### `Auto`'s threshold with the supernodal factor
+
+`bench_ldlt --supernodal --shuffle 1`: `SupernodalLdlt`'s analyze plus
+factorize under nested dissection over the same under AMD, so below 1 nested
+dissection wins. Shuffled numbering, as a real chart would number its
+vertices; one thread unless stated, AVX2 kernel.
+
+| Upper-triangle entries (LSCM n) | 7.6·10⁵ (10⁵) | 1.5·10⁶ (2·10⁵) | 3.0·10⁶ (4·10⁵) | 4.1·10⁶ (5.5·10⁵) | 5.2·10⁶ (7·10⁵) | 7.5·10⁶ (10⁶) |
+|---|---|---|---|---|---|---|
+| grid lscm | 1.99 | 1.36 | 1.33 | 1.00 | 0.89 | 0.84 |
+| sphere lscm | 1.61 | 1.47 | 1.29 | 1.13 | 1.03 | 0.88 |
+| grid lscm, 4 threads | | | 1.20 | | 0.88 | 0.82 |
+| sphere lscm, 4 threads | | | 1.05 | | 0.96 | 0.77 |
+
+- **`tuttesym` loses at every size measured** (2.2–3.5× at one thread, 1.5–2.0×
+  at 4, up to 2.0·10⁶ entries): its factor is cheap, so the ordering's time
+  dominates.
+- **The crossover** is near 4–5·10⁶ entries at one thread and 3.5–4·10⁶ at 4.
+  The supernodal factor is 4–8× faster than `Ldlt`'s, so the ordering's cost
+  weighs more than it did in step 1, where `Ldlt` crossed near 2.5·10⁶.
+- **`SupernodalOptions::auto_nd_min_nnz` stays at 2.5·10⁶ in this step.** At
+  3·10⁶ entries nested dissection then costs 1.3× at one thread and up to
+  1.2× at 4. Raising it is the owner's decision.
+- **Row-major numbering** (one thread) favours AMD more: at 7.5·10⁶ entries
+  nested dissection wins on the grid (0.69) but loses on the sphere (1.36).
+- **The ordering didn't change** in this step, so the quality bars of step 1
+  ("Speed tuning") were not measured again.
+

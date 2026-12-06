@@ -171,6 +171,18 @@ CsrView drop_zero_entries(const CsrView &a,
                           util::Vector<int32_t> &row_ptr,
                           util::Vector<int32_t> &cols);
 
+/** The factorization's dense kernels (SupernodalOptions::kernel). They give
+ * the same bits; they differ in how many entries they compute at once. */
+enum class SupernodalKernel : uint8_t {
+  /** The widest this CPU has. */
+  Auto,
+  /** Plain C++, the only kernel off x86-64. The compiler may vectorize it. */
+  Portable,
+  /** x86-64 only, like Avx2. */
+  Sse2,
+  Avx2,
+};
+
 struct SupernodalOptions {
   /** The pivot rule, as LdltOptions'. */
   double pivot_rel = 0x1p-40;
@@ -201,6 +213,10 @@ struct SupernodalOptions {
    * tests lower them to run small fronts in chunks. */
   int64_t chunk_min_work = int64_t(1) << 21;
   int32_t chunk_columns = 64;
+  /** A kernel this build or CPU lacks falls back to the widest below it
+   * (SupernodalLdlt::kernel_for). Changes no bit; for tests and
+   * benchmarks. */
+  SupernodalKernel kernel = SupernodalKernel::Auto;
 };
 
 /**
@@ -230,6 +246,10 @@ public:
 
   SupernodalLdlt() = default;
   explicit SupernodalLdlt(const SupernodalOptions &options) : options_(options) {}
+
+  /** The kernel factorize runs when options().kernel is k, in this build on
+   * this CPU. */
+  static SupernodalKernel kernel_for(SupernodalKernel k);
 
   /** Orders A (options().ordering) and runs the symbolic analysis. Reads only
    * the pattern, and with drop_zeros the values. */
@@ -302,7 +322,7 @@ private:
   Status fail(Status s, PatternError pe = PatternError::None);
   Status analyze_ordered(const CsrView &a, util::span<const int32_t> perm);
   bool same_pattern(const CsrView &a) const;
-  template <int kFixed> void solve_kernel(double *y, int32_t nrhs) const;
+  template <int kFixed> void solve_kernel(double *y, int32_t nrhs, double *g) const;
 
   SupernodalOptions options_;
   LdltInfo info_;

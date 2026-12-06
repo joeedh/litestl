@@ -193,10 +193,17 @@ generated matrices. METIS is not a dependency of litestl in any form.
 
 ### Quality: the work Σ c², nested dissection against METIS
 
-Owner decision 6 sets the bars:
+Owner decision 6 set step 1's bars:
 - the sphere at 10⁶: each matrix ≤ 1.10;
 - the sphere at 10⁵: a geometric mean ≤ 1.10;
 - the grid: each matrix ≤ 1.05.
+
+After the speed tuning, the owner amended them for `NdOptions`' defaults
+(2026-12-06; the plan's §2, decision 6), on both numberings:
+- at 10⁶: each grid and sphere matrix ≤ 1.10;
+- at 10⁵: each grid and sphere matrix ≤ 1.15.
+
+"Speed tuning" below checks the defaults against these.
 
 | Matrix | n | 10⁵: ND / METIS | 10⁶: ND / METIS |
 |---|---|---|---|
@@ -359,8 +366,11 @@ became `leaf_size` 512 and `trials` 1, from 128 and 3.
 | **leaf 512, 1 trial (default)** | 1.104 | 1.084 | 1.146 | 0.12 / 0.26 s | 1.079 | 1.064 | 1.100 | 1.93 / 4.62 s |
 | leaf 512, 1 trial, 4 passes | 1.101 | 1.083 | 1.156 | 0.14 / 0.27 s | 1.080 | 1.048 | 1.102 | 1.97 / 4.65 s |
 
-- **The default** is the fastest setting with every matrix within 1.15× of
-  METIS at both sizes, on both numberings. At 10⁶ every matrix is within 1.10×.
+- **The default** is the fastest setting that meets the amended bars:
+  every matrix within 1.15× of METIS at 10⁵ and 1.10× at 10⁶, on both
+  numberings. The margins are thin. The worst matrices are 1.1462 at 10⁵
+  (sphere `sdhess`) and 1.0995 at 10⁶ (sphere `tuttesym`), both row-major. A
+  change to the ordering must be checked against the bars again.
 - **Knobs that didn't pay:**
   - 4 refinement passes are as fast as 8 at 10⁶ and cross 1.15 at 10⁵;
   - 4 or 8 initial tries instead of 16 save no measurable time;

@@ -69,6 +69,30 @@ jobs:
         working-directory: build
         run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure --parallel 4 --timeout 1800
 
+  # The solve tests pin digests that must hold under optimization too.
+  solve-release:
+    name: linux-clang-release-solve
+    runs-on: ubuntu-latest
+    env:
+      LITESTL_TEST_NO_BREAK: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: litestl
+
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: cmake -S litestl -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Test
+        working-directory: build
+        run: ctest -R solve --output-on-failure --parallel 4 --timeout 1800
+
   # The WASM fixture (plain clang + wasi sysroot, no Emscripten) and the N-API
   # addon, run through the same conformance suite.
   bindings:

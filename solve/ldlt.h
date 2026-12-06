@@ -12,6 +12,7 @@
 
 #include "amd.h"
 #include "csr.h"
+#include "nd.h"
 
 #include "../util/span.h"
 #include "../util/vector.h"
@@ -39,13 +40,22 @@ enum class Ordering : uint8_t {
   Amd,
   /** The identity: rows are eliminated in index order. */
   Natural,
+  NestedDissection,
+  /** AMD when A's upper triangle (diagonal included) holds fewer than
+   * LdltOptions::auto_nd_min_nnz entries, nested dissection from there. */
+  Auto,
 };
 
 struct LdltOptions {
   /** A pivot with |d| <= pivot_rel * max_i |a_ii| is reported Singular. */
   double pivot_rel = 0x1p-40;
   Ordering ordering = Ordering::Amd;
+  /** Ordering::Auto's threshold, on the entries of A's upper triangle with the
+   * diagonal, whichever the storage. Measured with this factorization; see
+   * documentation/supernodal.md. */
+  int64_t auto_nd_min_nnz = 2500000;
   AmdOptions amd;
+  NdOptions nd;
 };
 
 /** What the last call found. */
@@ -63,6 +73,7 @@ struct LdltInfo {
   double shift = 0.0;
   double threshold = 0.0;
   AmdInfo amd;
+  NdInfo nd;
 };
 
 /**

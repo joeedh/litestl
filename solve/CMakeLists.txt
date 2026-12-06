@@ -10,6 +10,7 @@
 add_library(solve STATIC
   csr.cc
   amd.cc
+  nd.cc
   ldlt.cc
   gmres.cc
   problem.cc
@@ -21,6 +22,7 @@ add_library(solve STATIC
   strategy_iterative.cc
   csr.h
   amd.h
+  nd.h
   ldlt.h
   gmres.h
   problem.h

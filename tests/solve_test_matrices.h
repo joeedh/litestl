@@ -187,6 +187,43 @@ struct Mesh {
   }
 };
 
+/* g with its vertices renumbered by a seeded random permutation: the same mesh
+ * in another order, as a chart from a real mesh would number it. Triangles
+ * keep their order, so every system's values are the same up to the
+ * relabelling (u and v stay interleaved per vertex). */
+inline Mesh relabel_vertices(const Mesh &g, uint64_t seed)
+{
+  const int32_t nv = g.verts();
+  util::Vector<int32_t> to;
+  to.resize(size_t(nv));
+  for (int32_t v = 0; v < nv; v++) {
+    to[v] = v;
+  }
+  SplitMix64 rng(seed);
+  for (int32_t i = nv - 1; i > 0; i--) {
+    const int32_t j = int32_t(rng.below(uint64_t(i) + 1));
+    const int32_t t = to[i];
+    to[i] = to[j];
+    to[j] = t;
+  }
+  Mesh r;
+  r.nx = g.nx;
+  r.ny = g.ny;
+  r.pos.resize(g.pos.size());
+  for (int32_t v = 0; v < nv; v++) {
+    for (int c = 0; c < 3; c++) {
+      r.pos[3 * to[v] + c] = g.pos[3 * v + c];
+    }
+  }
+  r.tris.resize(g.tris.size());
+  for (size_t i = 0; i < g.tris.size(); i++) {
+    r.tris[i] = to[g.tris[i]];
+  }
+  r.pin_a = to[g.pin_a];
+  r.pin_b = to[g.pin_b];
+  return r;
+}
+
 /* A (nx × ny)-quad grid of spacing 1, each vertex moved by up to `jitter` in x
  * and y and lifted by up to `height` in z. */
 inline Mesh make_grid(int32_t nx, int32_t ny, double jitter, double height, uint64_t seed)

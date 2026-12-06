@@ -3,12 +3,15 @@
  * Not a ctest; run a Release build by hand, single-threaded.
  *
  *   bench_ldlt [--xl] [--reps N] [--sizes 1e4,1e5] [--fill | --orderings]
+ *              [--shuffle SEED]
  *
  * --fill prints, for the grid and the sphere (documentation/supernodal.md) and
  * their lscm, arap, sdhess and tuttesym systems, nnz(L) and the work Σ c²
  * under our AMD, our nested dissection and Eigen's AMD (no factorization), and
  * the two orderings' times. --orderings times Ldlt's analyze and factorize
  * with AMD and with nested dissection (Ordering::Auto's threshold).
+ * --shuffle relabels those meshes' vertices at random first, as a real chart
+ * would number them; the generators number them row by row.
  *
  * Per matrix it reports analysis (ordering + symbolic), factorization and solve
  * times and the factor's nonzeros for:
@@ -255,7 +258,11 @@ double work_of(const solve::Ldlt &l)
 
 /* The plan's meshes: at 10⁵ and 10⁶ triangles the grid is 224² or 707² quads
  * and the sphere has 158 or 500 bands; other sizes are scaled to match. */
-test::Mesh plan_mesh(bool sphere, int64_t tris)
+/* --shuffle SEED: the plan's meshes with their vertices relabelled at random
+ * (0 keeps the generators' row-by-row numbering). */
+uint64_t g_shuffle = 0;
+
+test::Mesh plan_mesh_ordered(bool sphere, int64_t tris)
 {
   if (sphere) {
     const int32_t b = tris == 100000    ? 158
@@ -267,6 +274,12 @@ test::Mesh plan_mesh(bool sphere, int64_t tris)
                        : tris == 1000000 ? 707
                                          : test::grid_side_for(tris);
   return test::make_grid(side, side, 0.3, 0.5, 2026);
+}
+
+test::Mesh plan_mesh(bool sphere, int64_t tris)
+{
+  const test::Mesh g = plan_mesh_ordered(sphere, tris);
+  return g_shuffle ? test::relabel_vertices(g, g_shuffle) : g;
 }
 
 const char *const kKinds[4] = {"lscm", "arap", "sdhess", "tuttesym"};
@@ -407,6 +420,8 @@ int main(int argc, char **argv)
       fill = true;
     } else if (strcmp(argv[i], "--orderings") == 0) {
       orders = true;
+    } else if (strcmp(argv[i], "--shuffle") == 0 && i + 1 < argc) {
+      g_shuffle = strtoull(argv[++i], nullptr, 10);
     } else if (strcmp(argv[i], "--sizes") == 0 && i + 1 < argc) {
       for (const char *s = argv[++i]; *s;) {
         char *end = nullptr;

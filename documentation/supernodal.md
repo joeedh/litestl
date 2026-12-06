@@ -107,16 +107,18 @@ vertex-separator refinement. No code or structure comes from METIS or CHOLMOD.
 
 ### `NdOptions`
 
-The defaults define the ordering, and `test_solve_nd`'s golden covers them.
+The defaults define the ordering, and `test_solve_nd`'s golden covers them,
+along with leaf 128 and 3 trials (step 1's defaults). "Speed tuning" below
+says how they were chosen.
 
 | Option | Default | |
 |---|---|---|
-| `leaf_size` | 128 | parts of at most this many compressed vertices are ordered by AMD |
+| `leaf_size` | 512 | parts of at most this many compressed vertices are ordered by AMD |
 | `min_balance` | 0.4 | each half's minimum share of the part's weight (a soft bound) |
 | `refine_passes` | 8 | FM passes per level, at most |
 | `coarsen_to` | 96 | the coarsest graph's size |
 | `initial_tries` | 16 | roots for initial separators |
-| `trials` | 3 | independent coarsenings below the trial level |
+| `trials` | 1 | independent coarsenings below the trial level |
 | `trial_div` | 8 | the trial level: at most 1/`trial_div` of the part's vertices |
 | `dense_alpha` | 10 | the dense-row rule; negative turns it off |
 | `amd` | | the leaves' `AmdOptions` |
@@ -168,6 +170,9 @@ The plan's matrices (its §4.2), for tests and `bench_ldlt`:
     `lscm_assemble`.
 
 ## Measurements (step 1)
+
+The figures in this section use step 1's defaults: leaf 128 and 3 trials.
+"Speed tuning" below gives the current defaults' quality and time.
 
 **Machine and protocol.** An Intel Xeon at 2.1 GHz (4 cores, 15 GB), running
 Linux, with gcc 13.3 `-O2` (the `release` preset). Single-threaded runs are
@@ -324,6 +329,69 @@ factorize):
     cost more there than it gains shuffled.
 - **Step 5's re-measurement should use `--shuffle`,** since real charts aren't
   numbered row by row.
+
+## Speed tuning
+
+The owner asked for the fastest setting within 1.10–1.15× METIS's work,
+aiming at about 2 s at 10⁶ rows, measured on both numberings. The defaults
+became `leaf_size` 512 and `trials` 1, from 128 and 3.
+
+**Protocol.** The machine and the METIS figures are as in "Measurements
+(step 1)". The eight matrices are the grid and the sphere, each with `lscm`,
+`arap`, `sdhess` and `tuttesym`, in row-major order and shuffled (seed 1).
+- Quality is the work Σ c² over METIS's on the same numbering: the geometric
+  mean over the eight matrices, and the worst of all sixteen.
+- Time is `nd_order`'s mean per matrix, including `check_pattern`. Two runs
+  share the machine, pinned to separate cores.
+- At 10⁵ each time is the best of 3; at 10⁶ it is one run, with about ±10%
+  noise between runs.
+
+| Setting | 10⁵ row-major | 10⁵ shuffled | 10⁵ worst | 10⁵ time (row / shuffled) | 10⁶ row-major | 10⁶ shuffled | 10⁶ worst | 10⁶ time (row / shuffled) |
+|---|---|---|---|---|---|---|---|---|
+| leaf 128, 3 trials (step 1) | 1.022 | 1.024 | 1.053 | 0.29 / 0.47 s | 1.039 | 1.020 | 1.104 | 3.69 / 6.61 s |
+| leaf 256 | 1.037 | 1.047 | 1.075 | 0.24 / 0.39 s | 1.044 | 1.026 | 1.110 | 2.89 / 5.69 s |
+| 1 trial | 1.054 | 1.026 | 1.093 | 0.23 / 0.37 s | 1.061 | 1.044 | 1.081 | 2.66 / 5.69 s |
+| leaf 256, 2 trials | 1.037 | 1.039 | 1.078 | 0.20 / 0.33 s | 1.046 | 1.037 | 1.112 | 2.48 / 5.30 s |
+| leaf 256, 1 trial | 1.069 | 1.047 | 1.109 | 0.18 / 0.32 s | 1.066 | 1.051 | 1.086 | 2.33 / 4.98 s |
+| leaf 384, 1 trial | | | | | 1.072 | 1.057 | 1.092 | 2.10 / 4.93 s |
+| leaf 512, 2 trials | 1.074 | 1.077 | 1.113 | 0.16 / 0.30 s | 1.058 | 1.050 | 1.124 | 2.18 / 4.90 s |
+| **leaf 512, 1 trial (default)** | 1.104 | 1.084 | 1.146 | 0.12 / 0.26 s | 1.079 | 1.064 | 1.100 | 1.93 / 4.62 s |
+| leaf 512, 1 trial, 4 passes | 1.101 | 1.083 | 1.156 | 0.14 / 0.27 s | 1.080 | 1.048 | 1.102 | 1.97 / 4.65 s |
+
+- **The default** is the fastest setting with every matrix within 1.15× of
+  METIS at both sizes, on both numberings. At 10⁶ every matrix is within 1.10×.
+- **Knobs that didn't pay:**
+  - 4 refinement passes are as fast as 8 at 10⁶ and cross 1.15 at 10⁵;
+  - 4 or 8 initial tries instead of 16 save no measurable time;
+  - 2 refined candidates instead of 4 lose quality (10⁶ worst 1.135) for no
+    time;
+  - 1 or 2 refinement passes cost 4–6% at 10⁵.
+- **Shuffled input is still 2.4× slower than row-major at 10⁶,** for two
+  reasons:
+  - **Memory locality.** `nd_order` keeps each part's vertices in input
+    order, so a random numbering makes every level's access random.
+  - **Irregular matchings.** A random numbering makes the matching's visiting
+    order and tie-breaks irregular. Those matchings give better separators
+    (shuffled quality beats row-major's above) and cost time downstream.
+- **A breadth-first relabelling was tried and rejected.** It relabelled the
+  compressed graph breadth-first, with hashed matching tie-breaks and a strided
+  visiting order to keep some irregularity:
+  - at leaf 512 with 1 trial, shuffled time fell to 3.49 s at 10⁶;
+  - row-major time rose to 3.01 s;
+  - shuffled quality fell to 1.110 (10⁶) and 1.122 (10⁵), with worst cases
+    of 1.153 and 1.169;
+  - with plain index tie-breaks, the 10⁶ geometric mean was 1.10.
+- **Two exact speedups came with the tuning:**
+  - `check_pattern`'s symmetry check is O(nnz): 0.44 s → 0.14 s at 10⁶
+    shuffled;
+  - `nd_order`'s compression keys are grouped by hash bucket instead of
+    fully sorted.
+
+  Neither changes an ordering.
+- **Below 2 s shuffled needs parallelism.** Step 4 may order the two halves of
+  each bisection in parallel.
+- **`Auto`'s threshold** was measured with step 1's defaults. Step 5
+  re-measures it with these, on shuffled numbering.
 
 ## The symbolic analysis (`solve/supernodal.h`)
 

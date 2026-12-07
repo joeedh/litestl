@@ -4,8 +4,9 @@ This is the work of `documentation/plans/2026-12-05-supernodal-ldlt.md`, done on
 step at a time. So far it covers step 1, `nd_order` (a deterministic
 nested-dissection ordering, and the orderings `NestedDissection` and `Auto` for
 `Ldlt`), step 2, the supernodal symbolic analysis, step 3, `SupernodalLdlt`,
-the multifrontal factorization and solve, and step 4, parallelism in the
-factorization and in `nd_order`. Faster kernels (step 5) are still to come. `documentation/solve.md` covers `Ldlt`,
+the multifrontal factorization and solve, step 4, parallelism in the
+factorization and in `nd_order`, step 5, the SIMD kernels, and step 7,
+`SupernodalSolver` as `Solver`'s default. `documentation/solve.md` covers `Ldlt`,
 `amd_order` and the rest of `solve/`.
 
 ## `nd_order` (`solve/nd.h`)
@@ -1065,3 +1066,29 @@ vertices; one thread unless stated, AVX2 kernel.
 - **The ordering didn't change** in this step, so the quality bars of step 1
   ("Speed tuning") were not measured again.
 
+## `Solver`'s default (step 7)
+
+`Solver` factors through `SupernodalSolver` unless `SolveOptions::linear_solver`
+names another `LinearSolver`.
+
+- **`SolveOptions::supernodal`** (`SupernodalOptions`) replaces
+  `SolveOptions::ldlt`. Changing any of its fields between solves rebuilds the
+  built-in solver, so the next factorization analyzes again, as a changed
+  `ldlt` did.
+- **The simplicial factorization** is still available: pass an `LdltSolver` as
+  `SolveOptions::linear_solver`. `Ldlt`, `LdltOptions` and `LdltSolver` are
+  unchanged.
+- **What else changes.** The default orders by `Auto` (nested dissection from
+  `auto_nd_min_nnz` = 4·10⁶ upper-triangle entries, else AMD), and with
+  `max_threads` 0 it may use the task pool's threads. Its bits don't depend on
+  either the thread count or the kernel. Its statuses follow `Ldlt`'s
+  per-column pivot rule, so damping retries for the same reasons; a different
+  ordering can still change which column a near-singular matrix fails at.
+- **Only the strategies that factor change bits:** `Direct`, `LocalGlobal` and
+  `Newton` without a constraint set. With a `ConstraintSet`, `Newton` steps
+  through the set (`newton_sqp`), which owns its own solver; `Lbfgs` and
+  `GradientDescent` never factor.
+- **The golden.** `test_solve_assembly`'s determinism digest was re-pinned for
+  this change: its Newton and local/global runs factor through the new default.
+  Its assembly and its comparisons against dense solves are unchanged, and the
+  new digest is the same at 1, 2 and 8 threads.

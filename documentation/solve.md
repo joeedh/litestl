@@ -434,9 +434,12 @@ solve::SolveReport r = solver.solve(x, opt);   // x: every scalar, in and out
   the calling thread; kinds are combined in the order they were added. The chunk
   is a constant, never derived from the hardware; changing it regroups sums and
   changes bits.
-- **The matrix is factored by `LinearSolver`**, `LdltSolver` by default: the
-  symbolic analysis on the first factorization of a `Solver`'s pattern, then a
-  numeric factorization per iteration (once in all for local/global).
+- **The matrix is factored by `LinearSolver`**, `SupernodalSolver` by default
+  (with `SolveOptions::supernodal`; see `supernodal.md`), or the caller's
+  `SolveOptions::linear_solver`, such as an `LdltSolver`: the symbolic analysis
+  on the first factorization of a `Solver`'s pattern, then a numeric
+  factorization per iteration (once in all for local/global). The default's bits
+  don't depend on the thread count or the kernel.
 
 ### Strategies
 
@@ -587,8 +590,9 @@ decision.
 - **Golden.** `test_solve_assembly` hashes a spring grid's pattern and assembly
   and its Newton, L-BFGS, gradient-descent and local/global trails, at the
   default chunk and at chunk 61, at 1, 2 and 8 bands, against a pinned digest.
-  clang-cl, gcc 14, clang and clang `-march=x86-64-v3` (FMA available) produce
-  it. Change it only deliberately, in the commit that needs it.
+  gcc 14, clang and clang `-march=x86-64-v3` (FMA available) produce it, in
+  Debug and Release; it was re-pinned when `SupernodalSolver` became the
+  default (`supernodal.md`), and the owner checks it under clang-cl. Change it only deliberately, in the commit that needs it.
 
 ## Tests
 

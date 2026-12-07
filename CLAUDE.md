@@ -171,7 +171,7 @@ C++ reflection / type-description layer; see
   factor digest; `bench_ldlt` (not a ctest) compares speed and fill. The solver
   core's tests are `test_solve_core`, `test_solve_guard` (FlipGuard2d's margins)
   and `test_solve_assembly` (which pins the
-  core's digest), with kinds in `tests/solve_test_kinds.h`. GMRES's are in
+  core's digest; `Solver` factors through `SupernodalSolver` by default), with kinds in `tests/solve_test_kinds.h`. GMRES's are in
   `test_solve_gmres` (which pins its digest). `test_solve_nd` checks `nd_order`'s
   separators and pins its digest. `test_solve_sn_symbolic` checks the supernodal
   symbolic analysis against `Ldlt` and pins its digest. `test_solve_supernodal`

@@ -1085,9 +1085,10 @@ names another `LinearSolver`.
   per-column pivot rule, so damping retries for the same reasons; a different
   ordering can still change which column a near-singular matrix fails at.
 - **Only the strategies that factor change bits:** `Direct`, `LocalGlobal` and
-  `Newton` without a constraint set. With a `ConstraintSet`, `Newton` steps
-  through the set (`newton_sqp`), which owns its own solver; `Lbfgs` and
-  `GradientDescent` never factor.
+  `Newton` without a constraint set. `Lbfgs` and `GradientDescent` never factor.
+  With a `ConstraintSet`, `Newton` steps through the set (`newton_sqp`), which
+  owns its own solver, and `Direct` and `LocalGlobal` don't apply, so a
+  constrained solve never uses the built-in solver.
 - **The golden.** `test_solve_assembly`'s determinism digest was re-pinned for
   this change: its Newton and local/global runs factor through the new default.
   Its assembly and its comparisons against dense solves are unchanged, and the

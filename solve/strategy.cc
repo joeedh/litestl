@@ -390,23 +390,29 @@ void Run::local_global(StrategyReport &rep)
 
 ProblemError Solver::prepare(Problem &problem)
 {
-  ldlt_analyzed_ = false;
+  builtin_analyzed_ = false;
   prepared_ = assembler_.prepare(problem);
   return prepared_;
 }
 
 namespace {
 
-bool same_ldlt_options(const LdltOptions &a, const LdltOptions &b)
+/* Every option, those that change no bit included: a changed one must still
+ * take effect. */
+bool same_supernodal_options(const SupernodalOptions &a, const SupernodalOptions &b)
 {
   const NdOptions &x = a.nd, &y = b.nd;
   return a.pivot_rel == b.pivot_rel && a.pivot_floor_rel == b.pivot_floor_rel &&
          a.ordering == b.ordering && a.auto_nd_min_nnz == b.auto_nd_min_nnz &&
-         a.amd.dense_alpha == b.amd.dense_alpha && x.leaf_size == y.leaf_size &&
+         a.amd.dense_alpha == b.amd.dense_alpha && a.drop_zeros == b.drop_zeros &&
+         a.max_threads == b.max_threads && a.task_min_work == b.task_min_work &&
+         a.chunk_min_work == b.chunk_min_work && a.chunk_columns == b.chunk_columns &&
+         a.kernel == b.kernel && x.leaf_size == y.leaf_size &&
          x.min_balance == y.min_balance && x.refine_passes == y.refine_passes &&
          x.coarsen_to == y.coarsen_to && x.initial_tries == y.initial_tries &&
          x.trials == y.trials && x.trial_div == y.trial_div &&
-         x.dense_alpha == y.dense_alpha && x.amd.dense_alpha == y.amd.dense_alpha;
+         x.dense_alpha == y.dense_alpha && x.amd.dense_alpha == y.amd.dense_alpha &&
+         x.max_threads == y.max_threads && x.parallel_min == y.parallel_min;
 }
 
 } // namespace
@@ -432,12 +438,12 @@ SolveReport Solver::solve(util::span<double> x, const SolveOptions &options)
   bool external_analyzed = false;
   bool *analyzed = &external_analyzed;
   if (!lin) {
-    if (!same_ldlt_options(ldlt_.ldlt().options(), options.ldlt)) {
-      ldlt_ = LdltSolver(options.ldlt);
-      ldlt_analyzed_ = false;
+    if (!same_supernodal_options(builtin_.ldlt().options(), options.supernodal)) {
+      builtin_ = SupernodalSolver(options.supernodal);
+      builtin_analyzed_ = false;
     }
-    lin = &ldlt_;
-    analyzed = &ldlt_analyzed_;
+    lin = &builtin_;
+    analyzed = &builtin_analyzed_;
   }
 
   detail::Run run(assembler_, options, *lin, *analyzed);

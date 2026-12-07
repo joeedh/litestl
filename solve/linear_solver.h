@@ -1,8 +1,9 @@
 #pragma once
 
 /* The linear-solver interface the strategies factor through, and its strict
- * implementation over Ldlt. A Relaxed backend (Eigen's vectorized LDLᵀ, which
- * UberTopo's plan defers) would be another LinearSolver. */
+ * implementations: over SupernodalLdlt (Solver's default) and over Ldlt. A
+ * Relaxed backend (Eigen's vectorized LDLᵀ, which UberTopo's plan defers)
+ * would be another LinearSolver. */
 
 #include "csr.h"
 #include "ldlt.h"
@@ -25,8 +26,8 @@ public:
   virtual Status solve(util::span<const double> b, util::span<double> x) const = 0;
 };
 
-/** The strict solver: W9a's simplicial LDLᵀ with AMD, serial, so its bits
- * don't depend on the thread count. */
+/** W9a's simplicial LDLᵀ with AMD, serial. Pass it as
+ * SolveOptions::linear_solver; Solver's default is SupernodalSolver. */
 class LdltSolver final : public LinearSolver {
 public:
   explicit LdltSolver(const LdltOptions &options = {}) : ldlt_(options) {}
@@ -56,8 +57,9 @@ private:
   Ldlt ldlt_;
 };
 
-/** The supernodal multifrontal LDLᵀ (supernodal.h): the same statuses and
- * determinism as LdltSolver. Pass it as SolveOptions::linear_solver. */
+/** The supernodal multifrontal LDLᵀ (supernodal.h), Solver's default: the
+ * same statuses as LdltSolver, and bits that don't depend on the thread count
+ * or the kernel. */
 class SupernodalSolver final : public LinearSolver {
 public:
   explicit SupernodalSolver(const SupernodalOptions &options = {}) : ldlt_(options) {}

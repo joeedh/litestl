@@ -15,10 +15,10 @@
  */
 
 #include "assemble.h"
-#include "ldlt.h"
 #include "line_search.h"
 #include "linear_solver.h"
 #include "problem.h"
+#include "supernodal.h"
 
 #include "../util/span.h"
 #include "../util/vector.h"
@@ -148,9 +148,10 @@ struct SolveOptions {
   int32_t lbfgs_history = 8;
   /** Newton asks Hessian kinds for projected (PSD) local Hessians. */
   bool project_hessian = true;
-  /** For the built-in LdltSolver, used when linear_solver is null. */
-  LdltOptions ldlt;
-  /** A caller's linear solver (not owned), or null for LdltSolver. */
+  /** For the built-in SupernodalSolver, used when linear_solver is null. */
+  SupernodalOptions supernodal;
+  /** A caller's linear solver (not owned), or null for the built-in
+   * SupernodalSolver. Pass an LdltSolver for the simplicial factorization. */
   LinearSolver *linear_solver = nullptr;
   Determinism determinism = Determinism::Strict;
   /** Rows, nonzeros and vector entries per task; fixes reductions' bits. */
@@ -274,8 +275,8 @@ public:
 private:
   Assembler assembler_;
   ProblemError prepared_ = ProblemError::BadSize;
-  LdltSolver ldlt_;
-  bool ldlt_analyzed_ = false;
+  SupernodalSolver builtin_;
+  bool builtin_analyzed_ = false;
 };
 
 } // namespace litestl::solve

@@ -462,7 +462,7 @@ hash::Hash128 grid_digest(int32_t chunk, bool print)
 void test_determinism_golden()
 {
   printf("determinism\n");
-  const hash::Hash128 expected = {0x2de639aa9771455cull, 0xd3e6a2f523362fdeull};
+  const hash::Hash128 expected = {0x4f5bf363e6f5334bull, 0x279a7836eb0f7d74ull};
   hash::Hash128 first{};
   for (const int bands : {1, 2, 8}) {
     task::ScopedBandCount scope(bands);

@@ -30,7 +30,8 @@ litestl/
     typescriptRuntime/   TS-side counterpart of the C++ descriptors
     napi/            N-API runtime (target `binding_napi`)
   io/            serialization (binfile, serial), bytes.h (header-only byte stream),
-                 png.h (header-only 8-bit PNG writer, stored deflate, no zlib)
+                 png.h (header-only 8-bit PNG writer, stored or compressed, no zlib),
+                 deflate.h (header-only fixed-Huffman zlib compressor)
   attr/          paged copy-on-write attribute columns and groups (target `attr`)
   solve/         sparse SPD solvers: CSR views, AMD and nested dissection orderings,
                  simplicial LDLᵀ, the supernodal symbolic analysis and multifrontal LDLᵀ;

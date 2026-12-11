@@ -327,7 +327,8 @@ public:
     return valid() ? FieldType(block_, 0) : FieldType();
   }
   util::span<const uint8_t> bytes() const;
-  /** Types are equal when their bytes are. */
+  /** Types are equal when their bytes are. Two copies of one type answer
+   * at once, without comparing bytes. */
   bool operator==(const RecordType &b) const;
 
 private:
@@ -484,6 +485,11 @@ public:
 
   /** Checks that every level was closed and every present field written. */
   bool finish();
+  /** Fails the writer with a client's message; the first message stays. */
+  void fail(const char *msg)
+  {
+    failWith(msg);
+  }
   bool failed() const
   {
     return err_ != nullptr;
@@ -507,7 +513,7 @@ private:
     uint64_t next;      /* the next element to write */
     uint32_t bitsBegin; /* into bits_ */
   };
-  bool fail(const char *msg);
+  bool failWith(const char *msg);
   bool put(const void *data, size_t size);
   bool putVarint(uint64_t v);
   /** The next present element's node, after checking its kind (any, when
@@ -607,6 +613,12 @@ public:
   }
   /** Charges a client allocation to the callback; false fails the reader. */
   bool charge(uint64_t bytes);
+  /** Fails the reader with a client's message (out of memory, say); the
+   * first message stays. */
+  void fail(const char *msg)
+  {
+    sc_.fail(msg);
+  }
 
 private:
   struct Frame {

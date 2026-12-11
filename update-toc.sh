@@ -10,6 +10,7 @@ HEADER=$'<!-- auto-generated with markdown-toc! regenerate with ${SCRIPT_NAME} -
 FILES=(
     documentation/binding.md
     documentation/containers.md
+    documentation/serialization.md
     binding/Readme.MD
     Readme.MD
 )

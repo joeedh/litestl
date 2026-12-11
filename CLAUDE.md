@@ -32,7 +32,9 @@ litestl/
   io/            serialization (binfile, serial), bytes.h (header-only byte stream),
                  png.h (header-only 8-bit PNG writer, stored or compressed, no zlib),
                  deflate.h (header-only fixed-Huffman zlib compressor)
-                 record.h (record types and records: typed, skippable fields; record/)
+                 record.h (record types and records: typed, skippable fields; record/),
+                 record_value.h (a generic value tree, matchFields;
+                 documentation/serialization.md)
   attr/          paged copy-on-write attribute columns and groups (target `attr`)
   solve/         sparse SPD solvers: CSR views, AMD and nested dissection orderings,
                  simplicial LDLᵀ, the supernodal symbolic analysis and multifrontal LDLᵀ;
@@ -43,7 +45,7 @@ litestl/
   extern/        vendored eigen (headers only)
   build_files/   shared cmake/macros + WASM helpers
   documentation/ binding.md, containers.md, numerics.md, attributes.md, solve.md,
-                 supernodal.md
+                 supernodal.md, serialization.md
 ```
 
 The library is built as part of Sculptcore (`source/litestl/` of that

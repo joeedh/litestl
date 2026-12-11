@@ -476,15 +476,9 @@ public:
       newdata = static_cast<T *>(alloc::alloc("Vector", sizeof(T) * size_));
     }
 
-    if (!is_simple<T>()) {
-      for (int i = 0; i < size_; i++) {
-        newdata[i] = std::move(data_[i]);
-      }
-
-      deconstruct_all();
-    } else {
-      memcpy(static_cast<void *>(newdata), static_cast<void *>(data_), sizeof(T) * size_);
-    }
+    /* newdata holds no objects yet: move-construct into it, never assign. */
+    relocate(data_, newdata, size_);
+    deconstruct_all();
 
     if (data_ != static_storage()) {
       alloc::release(static_cast<void *>(data_));
@@ -499,7 +493,10 @@ public:
       return *this;
     }
 
+    /* With size_ left as it was, a growing resize would move from (and then
+     * destroy again) the elements just destroyed. */
     deconstruct_all();
+    size_ = 0;
 
     resize<false>(b.size());
 

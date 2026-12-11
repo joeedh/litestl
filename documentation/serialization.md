@@ -87,7 +87,7 @@ one immutable block that copies share, so copying a type allocates nothing.
 ## Forward compatibility
 
 - Tags 1 to 18 (`Bool` to `Flags`, up to `kLastBaseTag`) are this version's
-  field types. Every type added later carries
+  field types. Every type added later (a tag from 19 to 0xEF) carries
   its lengths:
   - in a type's bytes, its tag and a length-prefixed body;
   - in a record, a length, a `Ref` count and the bytes.
@@ -95,6 +95,12 @@ one immutable block that copies share, so copying a type allocates nothing.
   sees `FieldKind::Unknown`, skips it, keeps the bytes and the `Ref` count,
   and writes them back with `raw`. This works anywhere: alone, as an array's
   item, inside a `Struct`, or as an item that can be absent.
+- **Tags 0xF0 to 0xFF are reserved for clients** (`kFirstClientTag` to
+  `kLastClientTag`). litestl will never give a field type one of them. A client
+  writes a type of its own under one with `TypeBuilder::unknown(tag, body)` and
+  writes its values with `RecordWriter::raw`; every litestl reader, of any
+  version, reads it as above: `FieldKind::Unknown`, skipped, kept and written
+  back. What the body and the value hold is the client's. coredcc uses 0xFE.
 - A kept field's type travels with it. `TypeBuilder::type(FieldType)` copies a
   field type's bytes into a new type, so the client can write a type that
   holds the kept fields beside its own.

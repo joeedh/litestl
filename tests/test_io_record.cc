@@ -896,6 +896,68 @@ static void test_unknown_types()
   }
 }
 
+/* Tags kFirstClientTag to kLastClientTag are read as a later type's, at the top level, as
+ * an array's item and in a struct: a client's own type survives a read and a write. */
+static void test_client_tags()
+{
+  static_assert(kFirstClientTag > kLastBaseTag && kFirstClientTag == 0xf0 && kLastClientTag == 0xff);
+  const uint8_t body[] = {0x0e};
+  TypeBuilder b("C");
+  b.field("first").unknown(kFirstClientTag, body);
+  b.field("last").unknown(kLastClientTag, {});
+  b.field("list").array().unknown(0xfe, body);
+  b.field("st").beginStruct();
+  b.field("x").unknown(kLastClientTag, body);
+  b.endStruct();
+  RecordType t = build(b);
+  test_assert(t.field(0).type().kind() == FieldKind::Unknown && t.field(0).type().tag() == kFirstClientTag);
+  test_assert(t.field(1).type().kind() == FieldKind::Unknown && t.field(1).type().tag() == kLastClientTag);
+  test_assert(sameBytes(t.field(0).type().body(), body) && t.field(2).type().item().tag() == 0xfe);
+  RecordType again;
+  test_assert(RecordType::read(t.bytes(), again) && again == t);
+
+  /* a client's value: its length, its Ref count and its bytes */
+  Bytes v;
+  putVarint(v, 2);
+  putVarint(v, 1);
+  v.append(0xaa);
+  v.append(0xbb);
+  Bytes rec;
+  {
+    VectorSink s(rec);
+    const bool all[] = {true, true, true, true};
+    RecordWriter w(t, s, all);
+    w.raw(view(v), 1);
+    w.raw(view(v), 1);
+    w.beginArray(1);
+    w.raw(view(v), 1);
+    w.endArray();
+    const bool one[] = {true};
+    w.beginStruct(one);
+    w.raw(view(v), 1);
+    w.endStruct();
+    test_assert(w.finish() && w.refCount() == 4);
+  }
+  RecordReader r(t, view(rec));
+  Skipped kept[4];
+  test_assert(r.next());
+  kept[0] = r.skip();
+  test_assert(r.next());
+  kept[1] = r.skip();
+  test_assert(r.next() && r.beginArray() == 1 && r.next());
+  kept[2] = r.skip();
+  r.endArray();
+  test_assert(r.next());
+  r.beginStruct();
+  test_assert(r.next() && r.type().kind() == FieldKind::Unknown);
+  kept[3] = r.skip();
+  r.endStruct();
+  test_assert(r.finish() && r.refCount() == 4);
+  for (int i = 0; i < 4; i++) {
+    test_assert(kept[i].refs == 1 && kept[i].firstRef == uint64_t(i) && sameBytes(kept[i].bytes, view(v)));
+  }
+}
+
 /* ---- views, sharing, and the cursor ---- */
 
 static void test_views_and_sharing()
@@ -1231,6 +1293,7 @@ int main()
   test_sink_refuses();
   test_writer_misuse();
   test_unknown_types();
+  test_client_tags();
   test_views_and_sharing();
   test_cursor_after_read();
   test_budget();

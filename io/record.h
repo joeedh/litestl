@@ -43,6 +43,9 @@
  *       any tag above kLastBaseTag (a type added after this version):
  *                 varint length, then that many bytes
  *
+ * Tags kFirstClientTag (0xF0) to kLastClientTag (0xFF) are the clients': litestl never
+ * defines one, and reads one as a type added after this version.
+ *
  * The tags are FieldKind's values. Tag 0 is refused. `mode` holds
  * kArrayFixed and kArrayAbsent and nothing else. Names (the type's, a
  * field's, an item's) are 1 to kMaxNameBytes bytes; they aren't checked for
@@ -139,6 +142,16 @@ enum class FieldKind : uint8_t {
 inline constexpr uint8_t kRecordTypeFormat = 1;
 /** The last tag of this version. Every later tag carries its lengths. */
 inline constexpr uint8_t kLastBaseTag = uint8_t(FieldKind::Flags);
+/**
+ * Tags reserved for clients, kFirstClientTag to kLastClientTag. litestl never gives a
+ * field type one of them, in this version or a later one. A client writes a type of its
+ * own under one with TypeBuilder::unknown, and every litestl reader, of any version, reads
+ * it as it reads a later type: FieldKind::Unknown, whose value it skips by its length and
+ * keeps with its bytes and Ref count (RecordReader::skip, RecordWriter::raw). What the
+ * body and the value hold is the client's.
+ */
+inline constexpr uint8_t kFirstClientTag = 0xf0;
+inline constexpr uint8_t kLastClientTag = 0xff;
 /** Array mode bits. */
 inline constexpr uint8_t kArrayFixed = 1;
 inline constexpr uint8_t kArrayAbsent = 2;

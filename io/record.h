@@ -485,10 +485,11 @@ public:
 
   /** Checks that every level was closed and every present field written. */
   bool finish();
-  /** Fails the writer with a client's message; the first message stays. */
+  /** Fails the writer with a client's message (null gives a default one);
+   * the first message stays. */
   void fail(const char *msg)
   {
-    failWith(msg);
+    failWith(msg ? msg : "record: failed by the client");
   }
   bool failed() const
   {
@@ -613,11 +614,11 @@ public:
   }
   /** Charges a client allocation to the callback; false fails the reader. */
   bool charge(uint64_t bytes);
-  /** Fails the reader with a client's message (out of memory, say); the
-   * first message stays. */
+  /** Fails the reader with a client's message (out of memory, say; null
+   * gives a default one); the first message stays. */
   void fail(const char *msg)
   {
-    sc_.fail(msg);
+    sc_.fail(msg ? msg : "record: failed by the client");
   }
 
 private:

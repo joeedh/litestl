@@ -939,10 +939,10 @@ static void test_match_random()
 }
 
 /* A hostile file type of many long names costs time linear in its fields. A
- * search of every program field for each file field would compare 80 GB. */
+ * search of every program field for each file field would compare 180 GB. */
 static void test_match_cost()
 {
-  const int fileFields = 20000, programFields = 4000;
+  const int fileFields = 30000, programFields = 6000;
   auto name = [](char *buf, int i) {
     memset(buf, 'n', 1024);
     snprintf(buf + 1016, 8, "%07d", i);
@@ -969,7 +969,7 @@ static void test_match_cost()
     matched += shared;
   }
   printf("[match cost] %d file fields, %d matched, %.3f s\n", fileFields, matched, seconds);
-  test_assert(seconds < 3.0);
+  test_assert(seconds < 2.0);
 }
 
 int main()

@@ -28,7 +28,10 @@ Use it when data must outlive the code that wrote it:
   losing what it didn't understand.
 - A tool must show or migrate data with no C++ type for it.
 
-Use `io/bytes.h` instead for fixed formats that only one build reads.
+Use `io/bytes.h` or `io/binfile.h` instead for fixed formats that only one
+build reads. `BinFile` writes primitive values and a file header and nothing
+else; it once had a schema layer of its own, which was removed, so a format
+that needs a description uses records.
 
 ## Types and records
 

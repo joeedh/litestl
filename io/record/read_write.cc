@@ -193,13 +193,13 @@ RecordWriter::RecordWriter(const RecordType &type, RecordSink &sink, util::span<
     : type_(type), t_(type.block_), sink_(sink)
 {
   if (!type.valid()) {
-    fail("record: no type");
+    failWith("record: no type");
     return;
   }
   push(0, false, t_->nodes_[0].count, present);
 }
 
-bool RecordWriter::fail(const char *msg)
+bool RecordWriter::failWith(const char *msg)
 {
   if (!err_) {
     err_ = msg;
@@ -213,7 +213,7 @@ bool RecordWriter::put(const void *data, size_t size)
     return false;
   }
   if (size && !sink_.write(static_cast<const uint8_t *>(data), size)) {
-    return fail("record: the sink refused a write");
+    return failWith("record: the sink refused a write");
   }
   return true;
 }
@@ -232,12 +232,12 @@ bool RecordWriter::isPresent(const Frame &f, uint64_t i) const
 bool RecordWriter::push(uint32_t node, bool isArray, uint64_t count, util::span<const bool> present)
 {
   if (depth_ > kMaxTypeDepth) {
-    return fail("record: nested too deep"); /* the type's limit keeps this from happening */
+    return failWith("record: nested too deep"); /* the type's limit keeps this from happening */
   }
   const TypeNode &n = t_->nodes_[node];
   const bool absent = !isArray || (n.mode & kArrayAbsent);
   if (absent ? present.size() != count : !present.empty()) {
-    return fail("record: presence doesn't match the count");
+    return failWith("record: presence doesn't match the count");
   }
   Frame &f = frames_[depth_];
   f = Frame{node, isArray, absent, count, 0, uint32_t(bits_.size())};
@@ -266,13 +266,13 @@ void RecordWriter::pop(bool isArray)
     return;
   }
   if (depth_ == 0 || frames_[depth_ - 1].isArray != isArray || (!isArray && depth_ == 1)) {
-    fail(isArray ? "record: endArray outside an Array" : "record: endStruct outside a Struct");
+    failWith(isArray ? "record: endArray outside an Array" : "record: endStruct outside a Struct");
     return;
   }
   const Frame &f = frames_[depth_ - 1];
   for (uint64_t i = f.next; i < f.count; i++) {
     if (isPresent(f, i)) {
-      fail("record: a present element was not written");
+      failWith("record: a present element was not written");
       return;
     }
   }
@@ -286,7 +286,7 @@ const TypeNode *RecordWriter::slot(FieldKind kind, bool any, uint32_t *index)
     return nullptr;
   }
   if (depth_ == 0) {
-    fail("record: written after finish");
+    failWith("record: written after finish");
     return nullptr;
   }
   Frame &f = frames_[depth_ - 1];
@@ -295,14 +295,14 @@ const TypeNode *RecordWriter::slot(FieldKind kind, bool any, uint32_t *index)
     i++;
   }
   if (i >= f.count) {
-    fail("record: no present element left to write");
+    failWith("record: no present element left to write");
     return nullptr;
   }
   const TypeNode &parent = t_->nodes_[f.node];
   const uint32_t ni = f.isArray ? parent.first : t_->fields_[parent.first + uint32_t(i)].node;
   const TypeNode &n = t_->nodes_[ni];
   if (!any && n.tag != tagOf(kind)) {
-    fail("record: the wrong kind for the element");
+    failWith("record: the wrong kind for the element");
     return nullptr;
   }
   f.next = i + 1;
@@ -385,7 +385,7 @@ void RecordWriter::writeRef()
     return;
   }
   if (refs_ >= kMaxRecordRefs) {
-    fail("record: too many Refs");
+    failWith("record: too many Refs");
     return;
   }
   refs_++;
@@ -398,7 +398,7 @@ void RecordWriter::writeEnumItem(uint32_t item)
     return;
   }
   if (item >= n->count) {
-    fail("record: an Enum item past its items");
+    failWith("record: an Enum item past its items");
     return;
   }
   putVarint(uint64_t(item) + 1);
@@ -418,7 +418,7 @@ void RecordWriter::writeFlags(uint64_t mask, uint64_t unnamed)
     return;
   }
   if (n->count < 64 && (mask >> n->count)) {
-    fail("record: a Flags bit past its items");
+    failWith("record: a Flags bit past its items");
     return;
   }
   if (putVarint(mask)) {
@@ -435,13 +435,13 @@ void RecordWriter::beginArray(uint64_t count, util::span<const bool> present)
   }
   if (n->mode & kArrayFixed) {
     if (count != n->fixedCount) {
-      fail("record: an array count other than its fixed count");
+      failWith("record: an array count other than its fixed count");
       return;
     }
   }
   else {
     if (count > kMaxArrayCount) {
-      fail("record: array count past the limit");
+      failWith("record: array count past the limit");
       return;
     }
     if (!putVarint(count)) {
@@ -481,11 +481,11 @@ void RecordWriter::raw(util::span<const uint8_t> bytes, uint64_t refs)
   sc.p = bytes.data();
   sc.end = bytes.data() + bytes.size();
   if (!sc.value(ni) || sc.p != sc.end || sc.refs != refs) {
-    fail("record: raw bytes don't fit the element");
+    failWith("record: raw bytes don't fit the element");
     return;
   }
   if (refs > kMaxRecordRefs - refs_) {
-    fail("record: too many Refs");
+    failWith("record: too many Refs");
     return;
   }
   if (put(bytes.data(), bytes.size())) {
@@ -496,13 +496,13 @@ void RecordWriter::raw(util::span<const uint8_t> bytes, uint64_t refs)
 bool RecordWriter::finish()
 {
   if (!err_ && depth_ != 1) {
-    fail(depth_ == 0 ? "record: finished twice" : "record: a Struct or Array was not ended");
+    failWith(depth_ == 0 ? "record: finished twice" : "record: a Struct or Array was not ended");
   }
   if (!err_) {
     const Frame &f = frames_[0];
     for (uint64_t i = f.next; i < f.count; i++) {
       if (isPresent(f, i)) {
-        return fail("record: a present element was not written");
+        return failWith("record: a present element was not written");
       }
     }
     depth_ = 0;

@@ -394,6 +394,9 @@ util::span<const uint8_t> RecordType::bytes() const
 
 bool RecordType::operator==(const RecordType &b) const
 {
+  if (block_ == b.block_) {
+    return true; /* copies of one type, or two empty ones */
+  }
   const util::span<const uint8_t> x = bytes(), y = b.bytes();
   return x.size() == y.size() && (x.empty() || memcmp(x.data(), y.data(), x.size()) == 0);
 }

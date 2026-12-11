@@ -22,8 +22,8 @@
  *
  * - `varint`: unsigned LEB128, at most 10 bytes, and minimal: a value takes
  *   as few bytes as it can (a last byte of 0 after the first is refused, and
- *   so is a tenth byte above 1). Every byte form here is canonical: one value
- *   has one byte form.
+ *   so is a tenth byte above 1). Every byte form here is canonical (but for
+ *   Flags' unnamed bits, below): one value has one byte form.
  * - `zigzag`: a signed value v as the varint `(v << 1) ^ (v >> 63)`.
  * - `str`: a varint length, then that many bytes.
  * - `bits(n)`: `ceil(n / 8)` bytes; bit i is bit `i % 8` of byte `i / 8`.
@@ -71,9 +71,14 @@
  *       Ref:        nothing
  *       Enum:       varint k: 0 then zigzag v, a value with no item;
  *                   or k = item index + 1
- *       Flags:      varint mask over the items (bit i is item i; no bit at or
- *                   above the item count), then varint: the bits of the
- *                   value that have no item
+ *       Flags:      varint mask, then varint unnamed. `mask` is over the
+ *                   type's items by index: bit i is item i, and no bit at or
+ *                   above the item count is set. `unnamed` is bits of the
+ *                   client's own value that correspond to no item, in the
+ *                   client's bit space, which litestl can't relate to item
+ *                   indices: it isn't checked against the items, and keeping
+ *                   it canonical (say, never repeating a bit an item names)
+ *                   is the client's duty.
  *       a type added after this version:
  *                   varint length, varint Ref count, then that many bytes
  *
@@ -94,6 +99,7 @@
  * io/record/read_write.cc (RecordWriter, RecordReader).
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -170,10 +176,21 @@ struct ItemEntry {
   uint32_t begin, len;
 };
 struct TypeParser;
+/** A type's one allocation: this header, its tables and its bytes. Shared by
+ * every RecordType copy and every view; freed with the last RecordType. */
+struct TypeBlock {
+  std::atomic<uint32_t> refs{1};
+  uint32_t nameBegin_ = 0, nameLen_ = 0;
+  size_t size_ = 0;
+  const TypeNode *nodes_ = nullptr;
+  const FieldEntry *fields_ = nullptr;
+  const ItemEntry *items_ = nullptr;
+  const uint8_t *bytes_ = nullptr;
+};
 /** Walks values of a type over a byte range, checking each; shared by the
  * reader and RecordWriter::raw. */
 struct Scanner {
-  const RecordType *type = nullptr;
+  const TypeBlock *type = nullptr;
   const uint8_t *p = nullptr, *end = nullptr;
   const char *err = nullptr;
   uint64_t refs = 0;
@@ -193,7 +210,11 @@ struct Scanner {
 
 class Field;
 
-/** A field type inside a RecordType; valid while the type lives. */
+/** A field type inside a RecordType. A view points at the type's shared
+ * block, not at a RecordType object: moving, copying or growing a container
+ * of RecordTypes leaves it valid. It is invalid once every RecordType that
+ * shares the block (and every reader or writer of it) is destroyed or
+ * reassigned. */
 class FieldType {
 public:
   FieldType() = default;
@@ -242,14 +263,14 @@ private:
   friend class RecordReader;
   friend class RecordWriter;
   friend class TypeBuilder;
-  FieldType(const RecordType *type, uint32_t node) : type_(type), node_(node) {}
+  FieldType(const detail::TypeBlock *type, uint32_t node) : type_(type), node_(node) {}
   const detail::TypeNode &node() const;
 
-  const RecordType *type_ = nullptr;
+  const detail::TypeBlock *type_ = nullptr;
   uint32_t node_ = 0;
 };
 
-/** A field of a RecordType or of a Struct inside it. */
+/** A field of a RecordType or of a Struct inside it. Valid as FieldType is. */
 class Field {
 public:
   Field() = default;
@@ -266,20 +287,21 @@ private:
   friend class RecordType;
   friend class FieldType;
   friend class RecordReader;
-  Field(const RecordType *type, uint32_t index) : type_(type), index_(index) {}
+  Field(const detail::TypeBlock *type, uint32_t index) : type_(type), index_(index) {}
 
-  const RecordType *type_ = nullptr;
+  const detail::TypeBlock *type_ = nullptr;
   uint32_t index_ = 0;
 };
 
-/** A validated record type: its bytes and an index over them. Immutable.
- * Build one with TypeBuilder, or read one with read(). */
+/** A validated record type: its bytes and an index over them, in one
+ * immutable block that copies share (a copy allocates nothing). Build one
+ * with TypeBuilder, or read one with read(). */
 class RecordType {
 public:
   RecordType() = default;
-  RecordType(const RecordType &b);
+  RecordType(const RecordType &b) noexcept;
   RecordType(RecordType &&b) noexcept;
-  RecordType &operator=(const RecordType &b);
+  RecordType &operator=(const RecordType &b) noexcept;
   RecordType &operator=(RecordType &&b) noexcept;
   ~RecordType();
 
@@ -302,12 +324,9 @@ public:
   /** The top level, as a Struct. */
   FieldType root() const
   {
-    return valid() ? FieldType(this, 0) : FieldType();
+    return valid() ? FieldType(block_, 0) : FieldType();
   }
-  util::span<const uint8_t> bytes() const
-  {
-    return {bytes_, size_};
-  }
+  util::span<const uint8_t> bytes() const;
   /** Types are equal when their bytes are. */
   bool operator==(const RecordType &b) const;
 
@@ -317,18 +336,9 @@ private:
   friend class RecordReader;
   friend class RecordWriter;
   friend struct detail::Scanner;
-  void reset();
-  void point(); /* sets the pointers from block_ and the counts */
+  void release();
 
-  uint8_t *block_ = nullptr;
-  size_t blockSize_ = 0;
-  const uint8_t *bytes_ = nullptr;
-  size_t size_ = 0;
-  uint32_t nodeCount_ = 0, fieldCount_ = 0, itemCount_ = 0;
-  uint32_t nameBegin_ = 0, nameLen_ = 0;
-  const detail::TypeNode *nodes_ = nullptr;
-  const detail::FieldEntry *fields_ = nullptr;
-  const detail::ItemEntry *items_ = nullptr;
+  detail::TypeBlock *block_ = nullptr;
 };
 
 /** Builds a type's bytes, then reads them back with full validation.
@@ -423,10 +433,12 @@ struct FlagsValue {
   uint64_t unnamed = 0; /* the value's bits that have no item */
 };
 
-/** One element as it is in the record's bytes, and the Refs it holds. */
+/** One element as it is in the record's bytes, and the Refs it holds: rows
+ * firstRef to firstRef + refs - 1 of the client's table. */
 struct Skipped {
   util::span<const uint8_t> bytes;
   uint64_t refs = 0;
+  uint64_t firstRef = 0;
 };
 
 /** Writes one record of a type, field by field, into a sink.
@@ -506,7 +518,8 @@ private:
   void pop(bool isArray);
   void scalar(FieldKind kind, const void *v, size_t size);
 
-  const RecordType &type_;
+  RecordType type_; /* shares the block: a temporary type may be passed */
+  const detail::TypeBlock *t_;
   RecordSink &sink_;
   Frame frames_[kMaxTypeDepth + 1];
   int depth_ = 0;
@@ -536,10 +549,14 @@ public:
   /** Moves to the next present element of the current level, skipping the
    * one under the cursor if it wasn't read. False at the level's end. */
   bool next();
-  /** The element's index: a field's in its Struct, or an item's. */
+  /** The element under the cursor: its index (a field's in its Struct, or
+   * an item's), its type and, in a Struct, its field. They stay valid after
+   * the element is read or skipped, until next(); 0 and invalid when there
+   * is none, inside a level just entered, and after a failure. */
   uint64_t index() const;
   /** The current level's element count, and whether element i is present:
-   * what a writer of the same element needs up front. */
+   * what a writer of the same element needs up front. 0 and false after a
+   * failure. */
   uint64_t levelCount() const;
   bool isPresent(uint64_t i) const;
   FieldType type() const;
@@ -604,12 +621,14 @@ private:
    * null and failed otherwise. */
   const detail::TypeNode *take(FieldKind kind, bool any = false);
   uint32_t elementNode(const Frame &f, uint64_t i) const;
+  bool hasCursor() const;
   bool enter(uint32_t node, bool isArray, uint64_t count, bool absent);
   void leave(bool isArray);
   void scalar(FieldKind kind, void *out, size_t size);
   util::span<const uint8_t> lengthPrefixed(FieldKind kind);
 
-  const RecordType &type_;
+  RecordType type_; /* shares the block: a temporary type may be passed */
+  const detail::TypeBlock *t_;
   detail::Scanner sc_;
   ChargeFn charge_;
   Frame frames_[kMaxTypeDepth + 1];

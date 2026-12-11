@@ -190,13 +190,13 @@ bool VectorSink::write(const uint8_t *data, size_t size)
 /* ---- RecordWriter ---- */
 
 RecordWriter::RecordWriter(const RecordType &type, RecordSink &sink, util::span<const bool> present)
-    : type_(type), sink_(sink)
+    : type_(type), t_(type.block_), sink_(sink)
 {
   if (!type.valid()) {
     fail("record: no type");
     return;
   }
-  push(0, false, type.nodes_[0].count, present);
+  push(0, false, t_->nodes_[0].count, present);
 }
 
 bool RecordWriter::fail(const char *msg)
@@ -234,7 +234,7 @@ bool RecordWriter::push(uint32_t node, bool isArray, uint64_t count, util::span<
   if (depth_ > kMaxTypeDepth) {
     return fail("record: nested too deep"); /* the type's limit keeps this from happening */
   }
-  const TypeNode &n = type_.nodes_[node];
+  const TypeNode &n = t_->nodes_[node];
   const bool absent = !isArray || (n.mode & kArrayAbsent);
   if (absent ? present.size() != count : !present.empty()) {
     return fail("record: presence doesn't match the count");
@@ -298,9 +298,9 @@ const TypeNode *RecordWriter::slot(FieldKind kind, bool any, uint32_t *index)
     fail("record: no present element left to write");
     return nullptr;
   }
-  const TypeNode &parent = type_.nodes_[f.node];
-  const uint32_t ni = f.isArray ? parent.first : type_.fields_[parent.first + uint32_t(i)].node;
-  const TypeNode &n = type_.nodes_[ni];
+  const TypeNode &parent = t_->nodes_[f.node];
+  const uint32_t ni = f.isArray ? parent.first : t_->fields_[parent.first + uint32_t(i)].node;
+  const TypeNode &n = t_->nodes_[ni];
   if (!any && n.tag != tagOf(kind)) {
     fail("record: the wrong kind for the element");
     return nullptr;
@@ -477,7 +477,7 @@ void RecordWriter::raw(util::span<const uint8_t> bytes, uint64_t refs)
     return;
   }
   Scanner sc;
-  sc.type = &type_;
+  sc.type = t_;
   sc.p = bytes.data();
   sc.end = bytes.data() + bytes.size();
   if (!sc.value(ni) || sc.p != sc.end || sc.refs != refs) {
@@ -513,16 +513,16 @@ bool RecordWriter::finish()
 /* ---- RecordReader ---- */
 
 RecordReader::RecordReader(const RecordType &type, util::span<const uint8_t> bytes, ChargeFn charge)
-    : type_(type), charge_(static_cast<ChargeFn &&>(charge))
+    : type_(type), t_(type.block_), charge_(static_cast<ChargeFn &&>(charge))
 {
-  sc_.type = &type;
+  sc_.type = t_;
   sc_.p = bytes.data();
   sc_.end = bytes.data() + bytes.size();
   if (!type.valid()) {
     sc_.fail("record: no type");
     return;
   }
-  enter(0, false, type.nodes_[0].count, true);
+  enter(0, false, t_->nodes_[0].count, true);
 }
 
 bool RecordReader::charge(uint64_t bytes)
@@ -552,8 +552,8 @@ bool RecordReader::enter(uint32_t node, bool isArray, uint64_t count, bool absen
 
 uint32_t RecordReader::elementNode(const Frame &f, uint64_t i) const
 {
-  const TypeNode &parent = type_.nodes_[f.node];
-  return f.isArray ? parent.first : type_.fields_[parent.first + uint32_t(i)].node;
+  const TypeNode &parent = t_->nodes_[f.node];
+  return f.isArray ? parent.first : t_->fields_[parent.first + uint32_t(i)].node;
 }
 
 bool RecordReader::next()
@@ -583,19 +583,25 @@ bool RecordReader::next()
   return true;
 }
 
+/* The cursor keeps its element after a read or a skip, until next(). */
+bool RecordReader::hasCursor() const
+{
+  return !sc_.err && depth_ && frames_[depth_ - 1].current != ~uint64_t(0);
+}
+
 uint64_t RecordReader::index() const
 {
-  return depth_ && pending_ ? frames_[depth_ - 1].current : 0;
+  return hasCursor() ? frames_[depth_ - 1].current : 0;
 }
 
 uint64_t RecordReader::levelCount() const
 {
-  return depth_ ? frames_[depth_ - 1].count : 0;
+  return !sc_.err && depth_ ? frames_[depth_ - 1].count : 0;
 }
 
 bool RecordReader::isPresent(uint64_t i) const
 {
-  if (!depth_ || i >= frames_[depth_ - 1].count) {
+  if (sc_.err || !depth_ || i >= frames_[depth_ - 1].count) {
     return false;
   }
   const Frame &f = frames_[depth_ - 1];
@@ -604,20 +610,20 @@ bool RecordReader::isPresent(uint64_t i) const
 
 FieldType RecordReader::type() const
 {
-  if (sc_.err || !depth_ || !pending_) {
+  if (!hasCursor()) {
     return FieldType();
   }
   const Frame &f = frames_[depth_ - 1];
-  return FieldType(&type_, elementNode(f, f.current));
+  return FieldType(t_, elementNode(f, f.current));
 }
 
 Field RecordReader::field() const
 {
-  if (sc_.err || !depth_ || !pending_ || frames_[depth_ - 1].isArray) {
+  if (!hasCursor() || frames_[depth_ - 1].isArray) {
     return Field();
   }
   const Frame &f = frames_[depth_ - 1];
-  return Field(&type_, type_.nodes_[f.node].first + uint32_t(f.current));
+  return Field(t_, t_->nodes_[f.node].first + uint32_t(f.current));
 }
 
 const TypeNode *RecordReader::take(FieldKind kind, bool any)
@@ -630,7 +636,7 @@ const TypeNode *RecordReader::take(FieldKind kind, bool any)
     return nullptr;
   }
   const Frame &f = frames_[depth_ - 1];
-  const TypeNode &n = type_.nodes_[elementNode(f, f.current)];
+  const TypeNode &n = t_->nodes_[elementNode(f, f.current)];
   if (!any && n.tag != tagOf(kind)) {
     sc_.fail("record: the wrong kind for the element");
     return nullptr;
@@ -826,7 +832,7 @@ Skipped RecordReader::skip()
   if (!take(FieldKind::Unknown, true) || !sc_.value(ni)) {
     return {};
   }
-  return Skipped{{start, size_t(sc_.p - start)}, sc_.refs - refs};
+  return Skipped{{start, size_t(sc_.p - start)}, sc_.refs - refs, refs};
 }
 
 bool RecordReader::finish()

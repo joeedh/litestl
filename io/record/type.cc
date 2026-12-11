@@ -1,6 +1,8 @@
 #include "../record.h"
 
+#include <cstdint>
 #include <cstring>
+#include <new>
 
 #include "../../util/alloc.h"
 #include "encoding.h"
@@ -259,92 +261,50 @@ struct TypeParser {
 
 } // namespace detail
 
-RecordType::RecordType(const RecordType &b)
+RecordType::RecordType(const RecordType &b) noexcept : block_(b.block_)
 {
-  *this = b;
-}
-
-RecordType::RecordType(RecordType &&b) noexcept
-{
-  *this = static_cast<RecordType &&>(b);
-}
-
-RecordType &RecordType::operator=(const RecordType &b)
-{
-  if (this == &b) {
-    return *this;
+  if (block_) {
+    block_->refs.fetch_add(1, std::memory_order_relaxed);
   }
-  reset();
+}
+
+RecordType::RecordType(RecordType &&b) noexcept : block_(b.block_)
+{
+  b.block_ = nullptr;
+}
+
+RecordType &RecordType::operator=(const RecordType &b) noexcept
+{
   if (b.block_) {
-    /* a copy of a type already read: its size isn't the input's to choose */
-    block_ = static_cast<uint8_t *>(alloc::alloc("RecordType", b.blockSize_));
-    memcpy(block_, b.block_, b.blockSize_);
-    blockSize_ = b.blockSize_;
-    size_ = b.size_;
-    nodeCount_ = b.nodeCount_;
-    fieldCount_ = b.fieldCount_;
-    itemCount_ = b.itemCount_;
-    nameBegin_ = b.nameBegin_;
-    nameLen_ = b.nameLen_;
-    point();
+    b.block_->refs.fetch_add(1, std::memory_order_relaxed);
   }
+  release();
+  block_ = b.block_;
   return *this;
 }
 
 RecordType &RecordType::operator=(RecordType &&b) noexcept
 {
-  if (this == &b) {
-    return *this;
+  if (this != &b) {
+    release();
+    block_ = b.block_;
+    b.block_ = nullptr;
   }
-  reset();
-  block_ = b.block_;
-  blockSize_ = b.blockSize_;
-  size_ = b.size_;
-  nodeCount_ = b.nodeCount_;
-  fieldCount_ = b.fieldCount_;
-  itemCount_ = b.itemCount_;
-  nameBegin_ = b.nameBegin_;
-  nameLen_ = b.nameLen_;
-  point();
-  b.block_ = nullptr;
-  b.reset();
   return *this;
 }
 
 RecordType::~RecordType()
 {
-  reset();
+  release();
 }
 
-void RecordType::reset()
+void RecordType::release()
 {
-  if (block_) {
+  if (block_ && block_->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    block_->~TypeBlock();
     alloc::release(block_);
   }
   block_ = nullptr;
-  blockSize_ = size_ = 0;
-  nodeCount_ = fieldCount_ = itemCount_ = 0;
-  nameBegin_ = nameLen_ = 0;
-  point();
-}
-
-void RecordType::point()
-{
-  if (!block_) {
-    nodes_ = nullptr;
-    fields_ = nullptr;
-    items_ = nullptr;
-    bytes_ = nullptr;
-    return;
-  }
-  uint8_t *at = block_;
-  nodes_ = reinterpret_cast<const TypeNode *>(at);
-  at += sizeof(TypeNode) * nodeCount_;
-  fields_ = reinterpret_cast<const FieldEntry *>(at);
-  at += sizeof(FieldEntry) * fieldCount_;
-  items_ = reinterpret_cast<const ItemEntry *>(at);
-  at += sizeof(ItemEntry) * itemCount_;
-  bytes_ = at;
 }
 
 bool RecordType::read(util::span<const uint8_t> bytes, RecordType &out, const ChargeFn *charge, const char **err)
@@ -363,44 +323,58 @@ bool RecordType::read(util::span<const uint8_t> bytes, RecordType &out, const Ch
     return failWith(count.err);
   }
   static_assert(sizeof(TypeNode) % 4 == 0 && sizeof(FieldEntry) % 4 == 0 && sizeof(ItemEntry) % 4 == 0);
-  const size_t blockSize = sizeof(TypeNode) * count.nNodes + sizeof(FieldEntry) * count.nFields +
-                           sizeof(ItemEntry) * count.nItems + bytes.size();
+  /* in 64 bits, so a larger TypeNode can't wrap a 32-bit size_t */
+  constexpr uint64_t head = (sizeof(TypeBlock) + 15) & ~uint64_t(15);
+  const uint64_t blockSize = head + uint64_t(sizeof(TypeNode)) * count.nNodes +
+                             uint64_t(sizeof(FieldEntry)) * count.nFields +
+                             uint64_t(sizeof(ItemEntry)) * count.nItems + uint64_t(bytes.size());
+  if (blockSize > uint64_t(SIZE_MAX)) {
+    return failWith("record: type too large");
+  }
   if (charge && *charge && !(*charge)(blockSize)) {
     return failWith("record: over the read budget");
   }
-  uint8_t *block = static_cast<uint8_t *>(alloc::tryAlloc("RecordType", blockSize));
-  if (!block) {
+  uint8_t *mem = static_cast<uint8_t *>(alloc::tryAlloc("RecordType", size_t(blockSize)));
+  if (!mem) {
     return failWith("record: out of memory");
   }
-  RecordType t;
-  t.block_ = block;
-  t.blockSize_ = blockSize;
-  t.size_ = bytes.size();
-  t.nodeCount_ = count.nNodes;
-  t.fieldCount_ = count.nFields;
-  t.itemCount_ = count.nItems;
-  t.point();
-  uint8_t *copy = const_cast<uint8_t *>(t.bytes_);
+  TypeBlock *blk = new (mem) TypeBlock();
+  uint8_t *at = mem + head;
+  TypeNode *nodes = reinterpret_cast<TypeNode *>(at);
+  at += sizeof(TypeNode) * count.nNodes;
+  FieldEntry *fields = reinterpret_cast<FieldEntry *>(at);
+  at += sizeof(FieldEntry) * count.nFields;
+  ItemEntry *items = reinterpret_cast<ItemEntry *>(at);
+  at += sizeof(ItemEntry) * count.nItems;
   if (bytes.size()) {
-    memcpy(copy, bytes.data(), bytes.size());
+    memcpy(at, bytes.data(), bytes.size());
   }
-  TypeParser fill{copy, copy, copy + bytes.size()};
-  fill.nodes = const_cast<TypeNode *>(t.nodes_);
-  fill.fields = const_cast<FieldEntry *>(t.fields_);
-  fill.items = const_cast<ItemEntry *>(t.items_);
-  if (!fill.type() || fill.nNodes != count.nNodes) {
+  TypeParser fill{at, at, at + bytes.size()};
+  fill.nodes = nodes;
+  fill.fields = fields;
+  fill.items = items;
+  const bool same = fill.type() && fill.nNodes == count.nNodes;
+  blk->nodes_ = nodes;
+  blk->fields_ = fields;
+  blk->items_ = items;
+  blk->bytes_ = at;
+  blk->size_ = bytes.size();
+  blk->nameBegin_ = fill.nameBegin;
+  blk->nameLen_ = fill.nameLen;
+  RecordType t;
+  t.block_ = blk; /* refs is 1 */
+  if (!same) {
     return failWith("record: type changed while read"); /* not reachable: same bytes, same parse */
   }
-  t.nameBegin_ = fill.nameBegin;
-  t.nameLen_ = fill.nameLen;
   out = static_cast<RecordType &&>(t);
   return true;
 }
 
 std::string_view RecordType::name() const
 {
-  return valid() ? std::string_view(reinterpret_cast<const char *>(bytes_ + nameBegin_), nameLen_)
-                 : std::string_view();
+  return block_ ? std::string_view(reinterpret_cast<const char *>(block_->bytes_ + block_->nameBegin_),
+                                   block_->nameLen_)
+                : std::string_view();
 }
 
 int RecordType::fieldCount() const
@@ -413,9 +387,15 @@ Field RecordType::field(int i) const
   return root().field(i);
 }
 
+util::span<const uint8_t> RecordType::bytes() const
+{
+  return block_ ? util::span<const uint8_t>(block_->bytes_, block_->size_) : util::span<const uint8_t>();
+}
+
 bool RecordType::operator==(const RecordType &b) const
 {
-  return size_ == b.size_ && (size_ == 0 || memcmp(bytes_, b.bytes_, size_) == 0);
+  const util::span<const uint8_t> x = bytes(), y = b.bytes();
+  return x.size() == y.size() && (x.empty() || memcmp(x.data(), y.data(), x.size()) == 0);
 }
 
 /* ---- FieldType, Field ---- */

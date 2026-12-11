@@ -265,6 +265,7 @@ static void test_every_type()
   wrong.readI32();
   test_assert(wrong.failed() && std::string_view(wrong.error()) == "record: the wrong kind for the element");
   test_assert(!wrong.next() && !wrong.finish());
+  test_assert(wrong.levelCount() == 0 && !wrong.isPresent(0) && wrong.index() == 0 && !wrong.type().valid());
 }
 
 /* ---- types that are refused ---- */
@@ -880,6 +881,8 @@ static void test_unknown_types()
   test_assert(r2.next() && r2.index() == 2);
   kept[5] = r2.skip();
   test_assert(kept[5].refs == 3);
+  test_assert(kept[0].firstRef == 1 && kept[1].firstRef == 3 && kept[2].firstRef == 4 && kept[3].firstRef == 6 &&
+              kept[3].refs == 0 && kept[5].firstRef == 6);
   r2.endArray();
   test_assert(r2.next() && r2.readRef() == 9);
   test_assert(r2.finish() && r2.refCount() == 10);
@@ -951,6 +954,70 @@ static void test_unknown_types()
 
 /* ---- the budget ---- */
 
+/* ---- views, sharing, and the cursor ---- */
+
+static void test_views_and_sharing()
+{
+  RecordType a = everyType();
+  const FieldType ptr = a.field(15).type();
+  const Field name = ptr.field(1);
+  RecordType b = static_cast<RecordType &&>(a); /* a view follows the block, not the object */
+  test_assert(!a.valid() && ptr.fieldCount() == 2 && name.name() == "name");
+  const size_t before = alloc::getMemorySize();
+  RecordType c = b; /* a copy shares the block and allocates nothing */
+  test_assert(alloc::getMemorySize() == before && c.bytes().data() == b.bytes().data() && c == b);
+  b = RecordType();
+  test_assert(name.name() == "name" && ptr.field(0).name() == "block");
+  {
+    util::Vector<RecordType, 1> v;
+    v.append(c);
+    const FieldType inVector = v[0].field(15).type();
+    for (int i = 0; i < 40; i++) {
+      v.append(c);
+    }
+    test_assert(inVector.field(0).name() == "block" && inVector.fieldCount() == 2);
+  }
+  /* a smaller type read over c: views of the old block stay valid while a copy holds it */
+  RecordType keep = c;
+  TypeBuilder sb("Small");
+  sb.field("x").scalar(FieldKind::U8);
+  RecordType small = build(sb);
+  test_assert(RecordType::read(small.bytes(), c) && c.fieldCount() == 1);
+  test_assert(ptr.fieldCount() == 2 && name.name() == "name" && keep.fieldCount() == kEveryFields);
+  /* a reader or writer holds its own share, so a temporary type is fine */
+  const Bytes rec = writeEvery(keep, false);
+  RecordReader r(everyType(), view(rec));
+  test_assert(r.finish() && r.refCount() == 4);
+}
+
+static void test_cursor_after_read()
+{
+  RecordType t = everyType();
+  const Bytes rec = writeEvery(t, false);
+  RecordReader r(t, view(rec));
+  test_assert(r.next() && r.readBool());
+  test_assert(r.index() == 0 && r.field().name() == "b" && r.type().kind() == FieldKind::Bool);
+  for (int i = 1; i <= 11; i++) {
+    test_assert(r.next());
+  }
+  const Skipped s = r.skip(); /* the String "s" */
+  test_assert(s.bytes.size() == 6 && r.index() == 11 && r.field().name() == "s");
+  test_assert(r.type().kind() == FieldKind::String);
+  test_assert(r.next() && r.next() && r.next() && r.field().name() == "list");
+  test_assert(r.beginArray() == 5);
+  test_assert(!r.type().valid() && r.index() == 0); /* nothing under the cursor yet */
+  test_assert(r.next() && r.readI32() == 10);
+  test_assert(r.index() == 0 && r.type().kind() == FieldKind::I32 && !r.field().valid());
+  test_assert(r.next());
+  r.skip();
+  test_assert(r.index() == 2 && r.type().kind() == FieldKind::I32);
+  test_assert(r.next() && r.index() == 3);
+  test_assert(!r.next() && !r.type().valid());
+  r.endArray();
+  test_assert(r.index() == 14 && r.field().name() == "list" && r.type().kind() == FieldKind::Array);
+  test_assert(r.finish());
+}
+
 static void test_budget()
 {
   RecordType t = everyType();
@@ -960,7 +1027,11 @@ static void test_budget()
     return true;
   };
   RecordType a;
+  const size_t before = alloc::getMemorySize();
   test_assert(RecordType::read(t.bytes(), a, &count) && charged >= t.bytes().size());
+  /* the charge is what the read allocates (the allocator adds its own header) */
+  const size_t grew = alloc::getMemorySize() - before;
+  test_assert(grew >= charged && grew - charged <= 64);
   const uint64_t need = charged;
   uint64_t left = need - 1;
   ChargeFn tight = [&](uint64_t n) {
@@ -1263,6 +1334,28 @@ static void copyLevel(RecordReader &r, RecordWriter &w, test::SplitMix64 &rng)
   }
 }
 
+/* Bytes a reader takes or refuses: refused with a message, or taken whole,
+ * so that read and written again they are the same bytes (every form is
+ * canonical). */
+static bool takenWholeOrRefused(const RecordType &t, util::span<const uint8_t> bytes, test::SplitMix64 &rng)
+{
+  RecordReader check(t, bytes);
+  if (!check.finish()) {
+    return check.failed() && check.error() && std::string_view(check.error()).substr(0, 8) == "record: " &&
+           check.levelCount() == 0 && !check.isPresent(0);
+  }
+  RecordReader r(t, bytes);
+  Bytes again;
+  VectorSink s(again);
+  Flags p;
+  for (uint64_t i = 0; i < r.levelCount(); i++) {
+    p.append(r.isPresent(i));
+  }
+  RecordWriter w(t, s, view(p));
+  copyLevel(r, w, rng);
+  return r.finish() && w.finish() && sameBytes(view(again), bytes);
+}
+
 static void test_random()
 {
   test::SplitMix64 rng(7);
@@ -1312,8 +1405,8 @@ static void test_random()
       log.check(!r.finish(), [&] { fprintf(stderr, "case %lld: a truncation read", (long long)c); });
       Bytes flipped = rec;
       flipped[int(rng.below(rec.size()))] ^= uint8_t(1u << rng.below(8));
-      RecordReader f(t, view(flipped));
-      f.finish();
+      log.check(takenWholeOrRefused(t, view(flipped), rng),
+                [&] { fprintf(stderr, "case %lld: a flipped record", (long long)c); });
     }
     /* random bytes as a record of this type */
     {
@@ -1322,8 +1415,8 @@ static void test_random()
       for (uint64_t i = 0; i < n; i++) {
         junk.append(uint8_t(rng.next()));
       }
-      RecordReader r(t, view(junk));
-      r.finish();
+      log.check(takenWholeOrRefused(t, view(junk), rng),
+                [&] { fprintf(stderr, "case %lld: random bytes", (long long)c); });
     }
     /* the type's bytes, flipped or truncated or random: refused or read, within a budget */
     {
@@ -1352,8 +1445,9 @@ static void test_random()
         RecordReader r(o, view(rec));
         r.finish();
       }
-      /* at most a node and an item per byte, and a field per three */
-      log.check(charged <= 64 * tb.size() + 64, [&] {
+      /* a field (4 bytes at least) and its node take 48 table bytes, an
+       * array or unknown node (2 bytes) 28, plus the bytes and the header */
+      log.check(charged <= 17 * tb.size() + 64, [&] {
         fprintf(stderr, "case %lld: charged %llu for %d bytes", (long long)c, (unsigned long long)charged,
                 int(tb.size()));
       });
@@ -1370,6 +1464,8 @@ int main()
   test_sink_refuses();
   test_writer_misuse();
   test_unknown_types();
+  test_views_and_sharing();
+  test_cursor_after_read();
   test_budget();
   test_random();
   return test_end();

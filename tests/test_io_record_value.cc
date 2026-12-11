@@ -476,6 +476,29 @@ static void test_hostile()
       &err));
   test_assert(asked == sizeof(Value) + uint64_t(8 * 4096) * sizeof(Value) && !mv.present);
 
+  /* a long String and Bytes are charged at their length before they are copied */
+  for (FieldKind k : {FieldKind::String, FieldKind::Bytes}) {
+    TypeBuilder sb("S");
+    sb.field("s").scalar(k);
+    RecordType st = build(sb);
+    Bytes srec;
+    srec.append(1);
+    putVarint(srec, 10000);
+    for (int i = 0; i < 10000; i++) {
+      srec.append('x');
+    }
+    uint64_t biggest = 0;
+    Value sv;
+    test_assert(!readValue(
+        st, view(srec), sv,
+        [&](uint64_t n) {
+          biggest = n > biggest ? n : biggest;
+          return n < 10000;
+        },
+        &err));
+    test_assert(biggest == 10000 && std::string_view(err) == "record: over the read budget");
+  }
+
   /* depth: a record of a type nested to the limit reads and writes back */
   TypeBuilder db("D");
   for (int i = 0; i < kMaxTypeDepth - 1; i++) {

@@ -3,6 +3,8 @@
 #include "splitmix64.h"
 #include "test_harness.h"
 
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 
@@ -66,11 +68,11 @@ static Value kindsValue()
   Value v;
   test_assert(v.setStruct(17));
   v.items[0].setBool(true);
-  v.items[1].setInt(FieldKind::I8, -300); /* kept as the field keeps it: -300 as an int8 is -44 */
-  test_assert(v.items[1].asInt() == -44);
-  v.items[2].setInt(FieldKind::I64, INT64_MIN);
-  v.items[3].setUInt(FieldKind::U16, 65535);
-  v.items[4].setUInt(FieldKind::U64, ~uint64_t(0));
+  test_assert(!v.items[1].setInt(FieldKind::I8, -300) && !v.items[1].present); /* doesn't fit */
+  test_assert(v.items[1].setInt(FieldKind::I8, -128) && v.items[1].asInt() == -128);
+  test_assert(v.items[2].setInt(FieldKind::I64, INT64_MIN));
+  test_assert(v.items[3].setUInt(FieldKind::U16, 65535));
+  test_assert(v.items[4].setUInt(FieldKind::U64, ~uint64_t(0)));
   float snan;
   const uint32_t snanBits = 0x7f800001u; /* a signalling NaN with a payload */
   memcpy(&snan, &snanBits, 4);
@@ -88,8 +90,8 @@ static Value kindsValue()
   v.items[11].setFlags(2, 0xf00); /* unnamed bits kept */
   Value &list = v.items[12];
   test_assert(list.setArray(4));
-  list.items[0].setInt(FieldKind::I32, 10);
-  list.items[3].setInt(FieldKind::I32, 40); /* items 1 and 2 absent */
+  test_assert(list.items[0].setInt(FieldKind::I32, 10));
+  test_assert(list.items[3].setInt(FieldKind::I32, 40)); /* items 1 and 2 absent */
   Value &ptr = v.items[13];
   test_assert(ptr.setStruct(2));
   ptr.items[0].setRef(0);
@@ -128,7 +130,7 @@ static void test_every_kind()
   /* clone */
   Value c;
   test_assert(back.clone(c) && c == back);
-  c.items[12].items[0].setInt(FieldKind::I32, 11);
+  test_assert(c.items[12].items[0].setInt(FieldKind::I32, 11));
   test_assert(c != back);
 }
 
@@ -154,7 +156,7 @@ static void test_edited_refs()
   v.items[2].setRef(4);
   Value back = read(t, view(write(t, v)));
   test_assert(back == v);
-  /* remove the list's middle item, move "z" in front of it, add one with handle 100 */
+  /* remove the list's middle item, move "z" in front of it, add a new Ref */
   Value edited;
   test_assert(back.clone(edited));
   Value l;
@@ -163,12 +165,12 @@ static void test_edited_refs()
   test_assert(l.items[1].setStruct(1));
   l.items[1].items[0].setRef(4);
   test_assert(l.items[2].setStruct(1));
-  l.items[2].items[0].setRef(100);
+  l.items[2].items[0].setRef(kNewRefHandle);
   edited.items[1] = std::move(l);
   util::Vector<const char *, 8> table;
   const Bytes rec = write(t, edited, [&](uint64_t first, uint64_t count) {
     for (uint64_t i = first; i < first + count; i++) {
-      table.append(i == 100 ? "NEW" : rows[i]);
+      table.append(i >= kNewRefHandle ? "NEW" : rows[i]);
     }
   });
   test_assert(table.size() == 5);
@@ -195,7 +197,7 @@ static void test_write_misuse()
     return true;
   };
   Value v = kindsValue();
-  v.items[0].setInt(FieldKind::I32, 1);
+  test_assert(v.items[0].setInt(FieldKind::I32, 1));
   test_assert(fails(v, "record: a value of the wrong kind for its type"));
   Value w = kindsValue();
   test_assert(w.items[13].setStruct(3));
@@ -218,7 +220,7 @@ static void test_write_misuse()
   RecordType at = build(b);
   Value a;
   test_assert(a.setStruct(1) && a.items[0].setArray(2));
-  a.items[0].items[0].setUInt(FieldKind::U8, 1);
+  test_assert(a.items[0].items[0].setUInt(FieldKind::U8, 1));
   Bytes out;
   VectorSink s(out);
   const char *err = nullptr;
@@ -226,7 +228,231 @@ static void test_write_misuse()
   test_assert(std::string_view(err) == "record: an absent item in an array whose items can't be absent");
 }
 
+/* ---- values the tree refuses, and moves and clones within one tree ---- */
+
+static void test_refused_values()
+{
+  using K = FieldKind;
+  Value v;
+  /* a setter refuses a kind outside its family, and a value that doesn't fit */
+  test_assert(!v.setUInt(K::I8, 200) && !v.present);
+  test_assert(!v.setInt(K::U32, -1) && !v.present);
+  test_assert(!v.setInt(K::Bool, 2) && !v.setInt(K::Enum, 5) && !v.setInt(K::String, 5) && !v.present);
+  test_assert(!v.setUInt(K::F32, 1) && !v.setUInt(K::Unknown, 1) && !v.present);
+  test_assert(!v.setInt(K::I8, 128) && !v.setInt(K::I16, -32769) && !v.setInt(K::I32, int64_t(1) << 31));
+  test_assert(!v.setUInt(K::U8, 256) && !v.setUInt(K::U16, 65536) && !v.setUInt(K::U32, uint64_t(1) << 32));
+  test_assert(v.setInt(K::I32, INT32_MIN) && v.setUInt(K::U32, 0xffffffffu) && v.present);
+
+  /* writeValue refuses what a read couldn't make, through the public members */
+  TypeBuilder b("Range");
+  b.field("b").scalar(K::Bool);
+  b.field("i8").scalar(K::I8);
+  b.field("i32").scalar(K::I32);
+  b.field("u16").scalar(K::U16);
+  b.field("f32").scalar(K::F32);
+  b.field("e").enumOf({"red", "green"});
+  b.field("fl").flagsOf({"a", "b"});
+  b.field("fixed").fixedArray(3).scalar(K::U8);
+  RecordType t = build(b);
+  auto good = [&] {
+    Value r;
+    test_assert(r.setStruct(8));
+    r.items[0].setBool(true);
+    test_assert(r.items[1].setInt(K::I8, -1));
+    test_assert(r.items[2].setInt(K::I32, -1));
+    test_assert(r.items[3].setUInt(K::U16, 1));
+    r.items[4].setF32(1.5f);
+    r.items[5].setEnumItem(1);
+    r.items[6].setFlags(3, 0);
+    test_assert(r.items[7].setArray(3));
+    for (Value &item : r.items[7].items) {
+      test_assert(item.setUInt(K::U8, 9));
+    }
+    return r;
+  };
+  {
+    Value r = good();
+    test_assert(read(t, view(write(t, r))) == r);
+  }
+  struct Bad {
+    int field;
+    uint64_t bits;
+    const char *err;
+  };
+  const Bad bad[] = {
+      {0, 2, "record: a value out of range for its kind"},
+      {1, 511, "record: a value out of range for its kind"},
+      {1, 0x80, "record: a value out of range for its kind"}, /* 128, not sign-extended */
+      {2, 0x80000000u, "record: a value out of range for its kind"},
+      {3, 65536, "record: a value out of range for its kind"},
+      {4, uint64_t(1) << 40, "record: a value out of range for its kind"},
+      {5, 2, "record: an Enum item past its items"},
+      {6, 4, "record: a Flags bit past its items"},
+  };
+  for (const Bad &x : bad) {
+    Value r = good();
+    r.items[size_t(x.field)].bits = x.bits;
+    Bytes out;
+    VectorSink sink(out);
+    const char *err = nullptr;
+    const bool ok = writeValue(t, r, sink, {}, &err);
+    if (ok || std::string_view(err) != x.err) {
+      fprintf(stderr, "field %d bits %llu: expected \"%s\", got %s\n", x.field, (unsigned long long)x.bits, x.err,
+              ok ? "success" : err);
+      test_assert(false);
+    }
+  }
+  for (size_t n : {size_t(2), size_t(4)}) {
+    Value r = good();
+    test_assert(r.items[7].setArray(n));
+    for (Value &item : r.items[7].items) {
+      test_assert(item.setUInt(K::U8, 9));
+    }
+    Bytes out;
+    VectorSink sink(out);
+    const char *err = nullptr;
+    test_assert(!writeValue(t, r, sink, {}, &err));
+    test_assert(std::string_view(err) == "record: an array count other than its fixed count");
+  }
+}
+
+static void test_moves_within_a_tree()
+{
+  /* a value moved from inside itself */
+  Value v;
+  test_assert(v.setStruct(1) && v.items[0].setStruct(2));
+  test_assert(v.items[0].items[0].setString("left") && v.items[0].items[1].setArray(2));
+  const uint8_t three[] = {1, 2, 3};
+  test_assert(v.items[0].items[1].items[1].setBytes(three));
+  Value child;
+  test_assert(v.items[0].clone(child));
+  v = std::move(v.items[0]);
+  test_assert(v == child && v.items.size() == 2 && v.items[0].str() == "left");
+  /* and a list moved from inside itself */
+  Value w;
+  test_assert(child.clone(w));
+  w.items = std::move(w.items[1].items);
+  test_assert(w.items.size() == 2 && !w.items[0].present && w.items[1].bytes.size() == 3);
+
+  /* a clone into itself, and into a value inside itself */
+  Value c;
+  test_assert(child.clone(c));
+  test_assert(c.clone(c) && c == child);
+  test_assert(c.clone(c.items[1]));
+  test_assert(c.items[0] == child.items[0] && c.items[1] == child);
+}
+
+/* The client's own reads and writes, mixed with readElement and writeElement. */
+static void test_elements_mixed()
+{
+  TypeBuilder b("M");
+  b.field("a").scalar(FieldKind::I32);
+  b.field("p").beginStruct();
+  b.field("x").scalar(FieldKind::F64);
+  b.field("r").ref();
+  b.endStruct();
+  b.field("l").array().scalar(FieldKind::String);
+  b.field("z").scalar(FieldKind::String);
+  RecordType t = build(b);
+  Value p, l;
+  test_assert(p.setStruct(2));
+  p.items[0].setF64(2.5);
+  p.items[1].setRef(0);
+  test_assert(l.setArray(2) && l.items[0].setString("one") && l.items[1].setString("two"));
+
+  Bytes rec;
+  VectorSink sink(rec);
+  const bool all[] = {true, true, true, true};
+  RecordWriter w(t, sink, all);
+  w.writeI32(-5);
+  uint64_t refs = 0;
+  test_assert(writeElement(w, t.field(1).type(), p, [&](uint64_t, uint64_t n) { refs += n; }));
+  test_assert(writeElement(w, t.field(2).type(), l));
+  w.writeString("end");
+  test_assert(w.finish() && refs == 1 && w.refCount() == 1);
+
+  RecordReader r(t, view(rec));
+  Value p2, l2;
+  test_assert(r.next() && r.readI32() == -5);
+  test_assert(r.next() && readElement(r, p2) && p2 == p);
+  test_assert(r.next() && readElement(r, l2) && l2 == l);
+  test_assert(r.next() && r.readString() == "end");
+  test_assert(!r.next() && r.finish());
+
+  /* an element written in the wrong place fails the writer */
+  Bytes rec2;
+  VectorSink sink2(rec2);
+  RecordWriter w2(t, sink2, all);
+  test_assert(!writeElement(w2, t.field(1).type(), p) && w2.failed());
+
+  /* fail(nullptr) still fails, with a message */
+  RecordReader r3(t, view(rec));
+  r3.fail(nullptr);
+  test_assert(r3.failed() && r3.error() && !r3.finish());
+  Bytes rec3;
+  VectorSink sink3(rec3);
+  RecordWriter w3(t, sink3, all);
+  w3.fail(nullptr);
+  test_assert(w3.failed() && w3.error() && !w3.finish());
+}
+
+/* onRef's order with kept elements inside arrays and structs. */
+static void test_ref_order()
+{
+  TypeBuilder b("O");
+  b.field("first").ref();
+  b.field("list").array().beginStruct();
+  b.field("k").unknown(200, {});
+  b.field("r").ref();
+  b.endStruct();
+  b.field("s").beginStruct();
+  b.field("k").unknown(201, {});
+  b.endStruct();
+  b.field("last").ref();
+  RecordType t = build(b);
+  const uint8_t kept2[] = {1, 2, 7}, kept1[] = {0, 1};
+  Value v;
+  test_assert(v.setStruct(4));
+  v.items[0].setRef(1);
+  test_assert(v.items[1].setArray(2));
+  for (size_t i = 0; i < 2; i++) {
+    Value &item = v.items[1].items[i];
+    test_assert(item.setStruct(2));
+    test_assert(item.items[0].setKept(kept2, 2, 10 + 10 * i));
+    item.items[1].setRef(15 + 10 * i);
+  }
+  test_assert(v.items[2].setStruct(1) && v.items[2].items[0].setKept(kept1, 1, 40));
+  v.items[3].setRef(50);
+  util::Vector<uint64_t, 16> calls;
+  write(t, v, [&](uint64_t first, uint64_t count) {
+    calls.append(first);
+    calls.append(count);
+  });
+  const uint64_t expect[] = {1, 1, 10, 2, 15, 1, 20, 2, 25, 1, 40, 1, 50, 1};
+  test_assert(calls.size() == 14);
+  for (size_t i = 0; i < 14; i++) {
+    test_assert(calls[int(i)] == expect[i]);
+  }
+}
+
 /* ---- random types and values ---- */
+
+static size_t scalarSize(FieldKind k)
+{
+  switch (k) {
+    case FieldKind::I8:
+    case FieldKind::U8:
+      return 1;
+    case FieldKind::I16:
+    case FieldKind::U16:
+      return 2;
+    case FieldKind::I32:
+    case FieldKind::U32:
+      return 4;
+    default:
+      return 8;
+  }
+}
 
 static void randomTree(Value &v, FieldType t, test::SplitMix64 &rng)
 {
@@ -238,15 +464,19 @@ static void randomTree(Value &v, FieldType t, test::SplitMix64 &rng)
     case FieldKind::I8:
     case FieldKind::I16:
     case FieldKind::I32:
-    case FieldKind::I64:
-      v.setInt(t.kind(), int64_t(x));
+    case FieldKind::I64: {
+      const int shift = 64 - 8 * int(scalarSize(t.kind()));
+      test_assert(v.setInt(t.kind(), int64_t(x << shift) >> shift));
       break;
+    }
     case FieldKind::U8:
     case FieldKind::U16:
     case FieldKind::U32:
-    case FieldKind::U64:
-      v.setUInt(t.kind(), x);
+    case FieldKind::U64: {
+      const int shift = 64 - 8 * int(scalarSize(t.kind()));
+      test_assert(v.setUInt(t.kind(), (x << shift) >> shift));
       break;
+    }
     case FieldKind::F32: {
       float f;
       const uint32_t b = uint32_t(x);
@@ -407,8 +637,9 @@ static void test_hostile()
   const Bytes rec = write(t, kindsValue());
   for (size_t n = 0; n < rec.size(); n++) {
     Value out;
+    test_assert(out.setString("before"));
     const char *err = nullptr;
-    test_assert(!readValue(t, view(rec).first(n), out, {}, &err) && err && !out.present);
+    test_assert(!readValue(t, view(rec).first(n), out, {}, &err) && err && out.str() == "before");
   }
   test::SplitMix64 rng(5);
   test::FailureLog log("hostile tree");
@@ -437,7 +668,9 @@ static void test_hostile()
     total += n;
     return true;
   }));
-  test_assert(total >= 17 * sizeof(Value));
+  /* the record's 17 fields, the list's 4 items and ptr's 2 fields; "h\xc3\xa9llo",
+   * the 3 bytes, "cube" and the kept element's 4 bytes */
+  test_assert(total == 23 * sizeof(Value) + 6 + 3 + 4 + 4);
   uint64_t left = total - 1;
   Value keep;
   test_assert(keep.setString("keep"));
@@ -517,7 +750,7 @@ static void test_hostile()
     at2 = &at2->items[0];
     ft = ft.field(0).type();
   }
-  at2->setUInt(FieldKind::U8, 7);
+  test_assert(at2->setUInt(FieldKind::U8, 7));
   const Bytes drec = write(dt, deep);
   test_assert(read(dt, view(drec)) == deep && refusedOrExact(dt, view(drec)));
 }
@@ -638,13 +871,120 @@ static void test_match()
   test_assert(!sameType(kindsType().field(13).type(), FieldType()));
 }
 
+/* matchFields by the rules, one field at a time: the reference for the index. */
+static FieldMatch matchOne(FieldType program, util::span<const FieldAlias> aliases, Field f)
+{
+  auto byName = [&](std::string_view name) {
+    for (int i = program.fieldCount() - 1; i >= 0; i--) {
+      if (program.field(i).name() == name) {
+        return i;
+      }
+    }
+    return -1;
+  };
+  FieldMatch m;
+  m.field = byName(f.name());
+  for (size_t a = 0; m.field < 0 && a < aliases.size(); a++) {
+    for (const std::string_view &former : aliases[a].formerly) {
+      if (former == f.name()) {
+        m.field = byName(aliases[a].field);
+        m.byAlias = m.field >= 0;
+        break;
+      }
+    }
+  }
+  if (m.field >= 0) {
+    m.sameType = sameType(f.type(), program.field(m.field).type());
+  }
+  return m;
+}
+
+static void test_match_random()
+{
+  test::SplitMix64 rng(23);
+  test::FailureLog log("random match");
+  static const std::string_view names[] = {"a", "b", "c", "d", "e", "f", "g", "h"};
+  static const FieldKind kinds[] = {FieldKind::F64, FieldKind::I32};
+  for (int64_t c = 0; c < test::cases(2000); c++) {
+    log.count_case();
+    TypeBuilder fb("F"), pb("P");
+    const int nf = int(rng.below(7)), np = int(rng.below(7));
+    for (int i = 0; i < nf; i++) {
+      fb.field(names[rng.below(8)]).scalar(kinds[rng.below(2)]);
+    }
+    for (int i = 0; i < np; i++) {
+      pb.field(names[rng.below(8)]).scalar(kinds[rng.below(2)]);
+    }
+    RecordType file = build(fb), program = build(pb);
+    std::string_view formers[4][3];
+    FieldAlias aliases[4];
+    const size_t na = size_t(rng.below(5));
+    for (size_t a = 0; a < na; a++) {
+      const size_t n = size_t(rng.below(4));
+      for (size_t j = 0; j < n; j++) {
+        formers[a][j] = names[rng.below(8)];
+      }
+      aliases[a] = {names[rng.below(8)], util::span<const std::string_view>(formers[a], n)};
+    }
+    const util::span<const FieldAlias> al(aliases, na);
+    FieldMatch out[8];
+    bool ok = matchFields(file, program, al, util::span<FieldMatch>(out, size_t(nf)));
+    for (int i = 0; ok && i < nf; i++) {
+      const FieldMatch e = matchOne(program.root(), al, file.field(i));
+      ok = e.field == out[i].field && e.byAlias == out[i].byAlias && e.sameType == out[i].sameType;
+    }
+    log.check(ok, [&] { fprintf(stderr, "case %lld", (long long)c); });
+  }
+  log.finish();
+}
+
+/* A hostile file type of many long names costs time linear in its fields. A
+ * search of every program field for each file field would compare 80 GB. */
+static void test_match_cost()
+{
+  const int fileFields = 20000, programFields = 4000;
+  auto name = [](char *buf, int i) {
+    memset(buf, 'n', 1024);
+    snprintf(buf + 1016, 8, "%07d", i);
+    return std::string_view(buf, 1023);
+  };
+  char buf[1024];
+  TypeBuilder fb("F"), pb("P");
+  for (int i = 0; i < fileFields; i++) {
+    fb.field(name(buf, 2 * i)).scalar(FieldKind::U8);
+  }
+  for (int i = 0; i < programFields; i++) {
+    pb.field(name(buf, 3 * i)).scalar(FieldKind::U8);
+  }
+  RecordType file = build(fb), program = build(pb);
+  util::Vector<FieldMatch> out;
+  out.resize(size_t(fileFields));
+  const auto start = std::chrono::steady_clock::now();
+  test_assert(matchFields(file, program, {}, util::span<FieldMatch>(out.data(), out.size())));
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  int matched = 0;
+  for (int i = 0; i < fileFields; i++) {
+    const bool shared = (2 * i) % 3 == 0 && 2 * i < 3 * programFields;
+    test_assert(out[i].field == (shared ? 2 * i / 3 : -1));
+    matched += shared;
+  }
+  printf("[match cost] %d file fields, %d matched, %.3f s\n", fileFields, matched, seconds);
+  test_assert(seconds < 3.0);
+}
+
 int main()
 {
   test_every_kind();
   test_edited_refs();
   test_write_misuse();
+  test_refused_values();
+  test_moves_within_a_tree();
+  test_elements_mixed();
+  test_ref_order();
   test_random_round_trip();
   test_hostile();
   test_match();
+  test_match_random();
+  test_match_cost();
   return test_end();
 }

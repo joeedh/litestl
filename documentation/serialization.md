@@ -83,7 +83,8 @@ one immutable block that copies share, so copying a type allocates nothing.
 
 ## Forward compatibility
 
-- Tags 1 to 19 are this version's field types. Every type added later carries
+- Tags 1 to 18 (`Bool` to `Flags`, up to `kLastBaseTag`) are this version's
+  field types. Every type added later carries
   its lengths:
   - in a type's bytes, its tag and a length-prefixed body;
   - in a record, a length, a `Ref` count and the bytes.
@@ -112,8 +113,29 @@ read some fields itself and the rest into the tree.
 record's table. `writeValue` calls `onRef(first, count)` in the order the new
 record holds its `Ref`s. A client that added, removed or moved `Ref`s builds
 the new table from those calls: for each call, append the rows that the old
-ordinals `first .. first + count - 1` name. A `Ref` the client adds may hold
-any handle its callback understands.
+ordinals `first .. first + count - 1` name.
+
+- An ordinal is the client's own handle: `writeValue` passes it through
+  without reading it.
+- A `Ref` the client adds needs a handle that names no old row. Use handles
+  from `kNewRefHandle` (2^32) up: a record holds at most 2^32 - 1 `Ref`s, so
+  no old row is that high.
+- `onRef` is called as each element is written, before the record is
+  finished. When `writeValue` fails, the table built so far is partial: throw
+  it away.
+
+**Values the tree refuses.** The members of a `Value` are public, but
+`writeValue` refuses a value that no read could have made, so a tree it
+accepts reads back equal:
+
+- `bits` out of range for `Bool`, an integer kind or `F32`;
+- an `Enum` item or a `Flags` bit past the type's items;
+- a fixed array with another count, or an absent item where items can't be
+  absent.
+
+`setInt` and `setUInt` refuse a kind outside their family (`I8` to `I64`, `U8`
+to `U64`) and a value that doesn't fit the kind: they answer false and leave
+the value absent.
 
 ## Matching a file's fields to a program's
 
@@ -128,7 +150,16 @@ file's type, which field of the program's type takes it:
 3. Else none (`field` is -1).
 
 The answer depends only on the name, so two file fields with one name get the
-same answer, and the client chooses between them.
+same answer, and the client chooses between them. Two file fields with
+different names can also get one answer. If the file has both `rough` and
+`roughness`, and the program's `roughness` lists `rough` as a former name,
+both map to `roughness`, and only the second has `byAlias` false. The example
+below prefers the field matched by its own name.
+
+The program's names and former names are indexed once, sorted. So a file type
+with many fields costs time linear in its fields, times the log of the
+program's. A file type is input, and it can hold a few hundred thousand
+fields with long names.
 
 Each answer also says whether the two field types are the same (`sameType`:
 their bytes are equal, so the value can be copied as is) and whether their
@@ -160,6 +191,19 @@ program's own.
   read: a bare `Ref`, an empty `Struct`, or a fixed array of 0.
 - `RecordType::read` and `readValue` charge every allocation to the client's
   `ChargeFn` before making it, then allocate with `alloc::tryAlloc`.
+- `readValue` charges the payload only:
+  - `n * sizeof(Value)` for a list of n values;
+  - the length of a `String`, `Bytes` or kept element.
+
+  The allocator's header and malloc's own overhead, some tens of bytes per
+  allocation, aren't charged. So for many small allocations the memory used
+  can approach twice the budget.
+- The most one input byte can be charged is about 650 bytes on a 64-bit build.
+  An array whose items are `Struct`s of 8 fields, every field absent, takes one
+  byte per item and is charged `9 * sizeof(Value)` for it. Set the budget with
+  that in mind.
+- `writeValue` allocates the presence of each level with `alloc::tryAlloc`
+  too, so a huge tree fails with "out of memory" instead of aborting.
 - Nothing on an input path aborts, asserts or throws.
 - `RecordReader` itself allocates nothing.
 
@@ -185,10 +229,28 @@ void load(const RecordType &file, const RecordType &mine, util::span<const uint8
   match.resize(file.fieldCount());
   matchFields(file, mine, aliases, match);
 
+  // Several file fields can map to one of mine ("rough" and "roughness").
+  // Take the one matched by its own name if there is one, else the first;
+  // keep the others as unknown fields.
+  util::Vector<bool> byOwnName, taken;
+  for (int i = 0; i < mine.fieldCount(); i++) {
+    byOwnName.append(false);
+    taken.append(false);
+  }
+  for (const FieldMatch &fm : match) {
+    if (fm.field >= 0 && !fm.byAlias) {
+      byOwnName[fm.field] = true;
+    }
+  }
+
   RecordReader r(file, bytes);
   while (r.next()) {
     const FieldMatch &fm = match[r.index()];
-    const std::string_view to = fm.field < 0 ? "" : mine.field(fm.field).name();
+    const bool takes = fm.field >= 0 && !taken[fm.field] && !(fm.byAlias && byOwnName[fm.field]);
+    if (takes) {
+      taken[fm.field] = true;
+    }
+    const std::string_view to = takes ? mine.field(fm.field).name() : "";
     if (to == "roughness" && r.type().kind() == FieldKind::F64) {
       m.roughness = r.readF64();
     }

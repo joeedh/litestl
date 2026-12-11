@@ -1,7 +1,10 @@
 #include "../util/alloc.h"
 #include "../util/vector.h"
 #include "test_util.h"
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <new>
 
 test_init;
 
@@ -45,6 +48,173 @@ struct Owner {
     }
   }
 };
+
+/* An element that knows whether it was constructed. Its constructors set a
+ * magic value, which assignment and destruction check, so assigning into (or
+ * destroying) storage that holds no object is counted as an error. */
+static int g_probe_bad = 0, g_probe_ctor = 0, g_probe_dtor = 0;
+struct Probe {
+  static constexpr uint32_t kLive = 0x5eed1e55u, kDead = 0xdead0000u;
+  uint32_t magic;
+  int v;
+  explicit Probe(int x = 0) : magic(kLive), v(x)
+  {
+    g_probe_ctor++;
+  }
+  Probe(const Probe &b) : magic(kLive), v(b.v)
+  {
+    check(b);
+    g_probe_ctor++;
+  }
+  Probe(Probe &&b) noexcept : magic(kLive), v(b.v)
+  {
+    check(b);
+    b.v = -1;
+    g_probe_ctor++;
+  }
+  Probe &operator=(const Probe &b)
+  {
+    check(*this);
+    check(b);
+    v = b.v;
+    return *this;
+  }
+  Probe &operator=(Probe &&b) noexcept
+  {
+    check(*this);
+    check(b);
+    v = b.v;
+    b.v = -1;
+    return *this;
+  }
+  ~Probe()
+  {
+    check(*this);
+    magic = kDead;
+    g_probe_dtor++;
+  }
+  static void check(const Probe &p)
+  {
+    if (p.magic != kLive) {
+      g_probe_bad++;
+    }
+  }
+};
+
+/* A Vector<Probe, 4> whose inline storage starts as junk, as it may on the stack. */
+using ProbeVec = litestl::util::Vector<Probe, 4>;
+struct JunkVec {
+  alignas(ProbeVec) unsigned char buf[sizeof(ProbeVec)];
+  ProbeVec *v;
+  JunkVec()
+  {
+    memset(buf, 0xcd, sizeof(buf));
+    v = new (buf) ProbeVec();
+  }
+  ~JunkVec()
+  {
+    v->~ProbeVec();
+  }
+};
+
+static bool probesAre(const ProbeVec &v, int n)
+{
+  if (int(v.size()) != n) {
+    return false;
+  }
+  for (int i = 0; i < n; i++) {
+    if (v[i].v != i || v[i].magic != Probe::kLive) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* contract(), clear_and_contract() and copy assignment move elements into
+ * storage that holds no objects; they must construct there, not assign. */
+static void test_unconstructed_storage()
+{
+  /* contracting from the heap into the inline storage */
+  {
+    JunkVec j;
+    ProbeVec &v = *j.v;
+    for (int i = 0; i < 10; i++) {
+      v.append(Probe(i));
+    }
+    while (v.size() > 3) {
+      v.pop_back();
+    }
+    v.contract();
+    test_assert(!v.using_heap() && probesAre(v, 3));
+  }
+  test_assert(g_probe_bad == 0 && g_probe_ctor == g_probe_dtor);
+  /* contracting to an exact heap size */
+  {
+    JunkVec j;
+    ProbeVec &v = *j.v;
+    for (int i = 0; i < 20; i++) {
+      v.append(Probe(i));
+    }
+    while (v.size() > 6) {
+      v.pop_back();
+    }
+    v.contract();
+    test_assert(v.using_heap() && probesAre(v, 6));
+    v.append(Probe(6));
+    test_assert(probesAre(v, 7));
+  }
+  test_assert(g_probe_bad == 0 && g_probe_ctor == g_probe_dtor);
+  /* clear_and_contract, then reuse */
+  {
+    JunkVec j;
+    ProbeVec &v = *j.v;
+    for (int i = 0; i < 9; i++) {
+      v.append(Probe(i));
+    }
+    v.clear_and_contract();
+    test_assert(v.size() == 0 && !v.using_heap());
+    for (int i = 0; i < 3; i++) {
+      v.append(Probe(i));
+    }
+    test_assert(probesAre(v, 3));
+  }
+  test_assert(g_probe_bad == 0 && g_probe_ctor == g_probe_dtor);
+  /* copy assignment that grows past the inline storage, and one that shrinks */
+  {
+    JunkVec a, b;
+    for (int i = 0; i < 2; i++) {
+      a.v->append(Probe(i));
+    }
+    for (int i = 0; i < 12; i++) {
+      b.v->append(Probe(i));
+    }
+    *a.v = *b.v;
+    test_assert(probesAre(*a.v, 12) && probesAre(*b.v, 12));
+    JunkVec c;
+    c.v->append(Probe(0));
+    *a.v = *c.v;
+    test_assert(probesAre(*a.v, 1));
+  }
+  test_assert(g_probe_bad == 0 && g_probe_ctor == g_probe_dtor);
+  /* growth, reserve_exact, and moves out of the inline storage and the heap */
+  {
+    JunkVec a;
+    for (int i = 0; i < 3; i++) {
+      a.v->append(Probe(i));
+    }
+    a.v->reserve_exact(50);
+    test_assert(probesAre(*a.v, 3));
+    JunkVec b, c;
+    b.v->append(Probe(0));
+    *c.v = std::move(*b.v);
+    test_assert(probesAre(*c.v, 1));
+    ProbeVec moved(std::move(*a.v));
+    test_assert(probesAre(moved, 3));
+    a.v->prepend(Probe(9));
+    test_assert(a.v->size() == 1 && (*a.v)[0].v == 9);
+  }
+  test_assert(g_probe_bad == 0 && g_probe_ctor == g_probe_dtor);
+}
 
 static void test_remove_owning()
 {
@@ -232,6 +402,7 @@ static void test_self_concat()
 int main()
 {
   test_remove_owning();
+  test_unconstructed_storage();
   test_reserve_exact();
   test_self_append_prepend<int>([](int i) { return i * 3 + 1; });
   test_self_append_prepend<litestl::util::string>(heap_string);

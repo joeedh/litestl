@@ -2,7 +2,6 @@
 
 #include <cstring>
 
-#include "../../util/vector.h"
 
 namespace litestl::io {
 
@@ -11,31 +10,61 @@ namespace {
 const char *const kOutOfMemory = "record: out of memory";
 const char *const kWrongKind = "record: a value of the wrong kind for its type";
 
-int64_t keepSigned(FieldKind k, int64_t v)
+const char *const kOutOfRange = "record: a value out of range for its kind";
+
+/* Whether v is a value of the signed kind k; false for a kind that isn't signed. */
+bool fitsSigned(FieldKind k, int64_t v)
 {
   switch (k) {
     case FieldKind::I8:
-      return int8_t(v);
+      return v == int8_t(v);
     case FieldKind::I16:
-      return int16_t(v);
+      return v == int16_t(v);
     case FieldKind::I32:
-      return int32_t(v);
+      return v == int32_t(v);
+    case FieldKind::I64:
+      return true;
     default:
-      return v;
+      return false;
   }
 }
 
-uint64_t keepUnsigned(FieldKind k, uint64_t v)
+bool fitsUnsigned(FieldKind k, uint64_t v)
 {
   switch (k) {
     case FieldKind::U8:
-      return uint8_t(v);
+      return v <= 0xffu;
     case FieldKind::U16:
-      return uint16_t(v);
+      return v <= 0xffffu;
     case FieldKind::U32:
-      return uint32_t(v);
+      return v <= 0xffffffffu;
+    case FieldKind::U64:
+      return true;
     default:
-      return v;
+      return false;
+  }
+}
+
+/* Whether a scalar's bits are a value a read of its kind could give. */
+bool bitsInRange(const Value &v)
+{
+  switch (v.kind) {
+    case FieldKind::Bool:
+      return v.bits <= 1;
+    case FieldKind::I8:
+    case FieldKind::I16:
+    case FieldKind::I32:
+    case FieldKind::I64:
+      return fitsSigned(v.kind, int64_t(v.bits));
+    case FieldKind::U8:
+    case FieldKind::U16:
+    case FieldKind::U32:
+    case FieldKind::U64:
+      return fitsUnsigned(v.kind, v.bits);
+    case FieldKind::F32:
+      return v.bits <= 0xffffffffu;
+    default:
+      return true;
   }
 }
 
@@ -72,20 +101,28 @@ void Value::setBool(bool v)
   bits = v ? 1 : 0;
 }
 
-void Value::setInt(FieldKind k, int64_t v)
+bool Value::setInt(FieldKind k, int64_t v)
 {
   setAbsent();
+  if (!fitsSigned(k, v)) {
+    return false;
+  }
   kind = k;
   present = true;
-  bits = uint64_t(keepSigned(k, v));
+  bits = uint64_t(v);
+  return true;
 }
 
-void Value::setUInt(FieldKind k, uint64_t v)
+bool Value::setUInt(FieldKind k, uint64_t v)
 {
   setAbsent();
+  if (!fitsUnsigned(k, v)) {
+    return false;
+  }
   kind = k;
   present = true;
-  bits = keepUnsigned(k, v);
+  bits = v;
+  return true;
 }
 
 void Value::setF32(float v)
@@ -199,22 +236,22 @@ bool Value::setKept(util::span<const uint8_t> element, uint64_t refs, uint64_t f
 
 bool Value::clone(Value &out) const
 {
-  out.setAbsent();
-  if (!copyBytes(out.bytes, bytes.data(), bytes.size()) || !out.items.resize(items.size())) {
+  /* Built aside and moved in last, so `out` may be this value or inside it. */
+  Value c;
+  bool ok = copyBytes(c.bytes, bytes.data(), bytes.size()) && c.items.resize(items.size());
+  for (size_t i = 0; ok && i < items.size(); i++) {
+    ok = items[i].clone(c.items[i]);
+  }
+  if (!ok) {
     out.setAbsent();
     return false;
   }
-  for (size_t i = 0; i < items.size(); i++) {
-    if (!items[i].clone(out.items[i])) {
-      out.setAbsent();
-      return false;
-    }
-  }
-  out.kind = kind;
-  out.present = present;
-  out.named = named;
-  out.bits = bits;
-  out.extra = extra;
+  c.kind = kind;
+  c.present = present;
+  c.named = named;
+  c.bits = bits;
+  c.extra = extra;
+  out = std::move(c);
   return true;
 }
 
@@ -295,29 +332,30 @@ bool readElement(RecordReader &r, Value &out)
     case FieldKind::Bool:
       v.setBool(r.readBool());
       break;
+    /* a read value always fits its kind */
     case FieldKind::I8:
-      v.setInt(FieldKind::I8, r.readI8());
+      (void)v.setInt(FieldKind::I8, r.readI8());
       break;
     case FieldKind::I16:
-      v.setInt(FieldKind::I16, r.readI16());
+      (void)v.setInt(FieldKind::I16, r.readI16());
       break;
     case FieldKind::I32:
-      v.setInt(FieldKind::I32, r.readI32());
+      (void)v.setInt(FieldKind::I32, r.readI32());
       break;
     case FieldKind::I64:
-      v.setInt(FieldKind::I64, r.readI64());
+      (void)v.setInt(FieldKind::I64, r.readI64());
       break;
     case FieldKind::U8:
-      v.setUInt(FieldKind::U8, r.readU8());
+      (void)v.setUInt(FieldKind::U8, r.readU8());
       break;
     case FieldKind::U16:
-      v.setUInt(FieldKind::U16, r.readU16());
+      (void)v.setUInt(FieldKind::U16, r.readU16());
       break;
     case FieldKind::U32:
-      v.setUInt(FieldKind::U32, r.readU32());
+      (void)v.setUInt(FieldKind::U32, r.readU32());
       break;
     case FieldKind::U64:
-      v.setUInt(FieldKind::U64, r.readU64());
+      (void)v.setUInt(FieldKind::U64, r.readU64());
       break;
     case FieldKind::F32:
       v.setF32(r.readF32());
@@ -400,18 +438,20 @@ bool readValue(const RecordType &type, util::span<const uint8_t> record, Value &
 
 /* ---- Writing ---- */
 
-/* The presence of a level's elements; false when an element that must be
- * present (an item that can't be absent) isn't. */
-static bool presenceOf(const Value &v, bool absentAllowed, util::Vector<bool, 16> &out)
+/* The presence of a level's elements, into `out`; the error, or null. Uses
+ * tryAlloc, so a huge tree fails here instead of aborting. */
+static const char *presenceOf(const Value &v, bool absentAllowed, ValueList<bool> &out)
 {
-  out.clear();
-  for (const Value &item : v.items) {
-    if (!item.present && !absentAllowed) {
-      return false;
-    }
-    out.append(item.present);
+  if (!out.resize(v.items.size())) {
+    return kOutOfMemory;
   }
-  return true;
+  for (size_t i = 0; i < v.items.size(); i++) {
+    if (!v.items[i].present && !absentAllowed) {
+      return "record: an absent item in an array whose items can't be absent";
+    }
+    out[i] = v.items[i].present;
+  }
+  return nullptr;
 }
 
 bool writeElement(RecordWriter &w, FieldType t, const Value &v, const RefFn &onRef)
@@ -432,6 +472,10 @@ bool writeElement(RecordWriter &w, FieldType t, const Value &v, const RefFn &onR
   }
   if (v.kind != t.kind()) {
     w.fail(kWrongKind);
+    return false;
+  }
+  if (!bitsInRange(v)) {
+    w.fail(kOutOfRange);
     return false;
   }
   switch (v.kind) {
@@ -497,9 +541,9 @@ bool writeElement(RecordWriter &w, FieldType t, const Value &v, const RefFn &onR
     case FieldKind::Array:
     case FieldKind::Struct: {
       const bool isArray = v.kind == FieldKind::Array;
-      util::Vector<bool, 16> present;
-      if (!presenceOf(v, !isArray || t.itemsCanBeAbsent(), present)) {
-        w.fail("record: an absent item in an array whose items can't be absent");
+      ValueList<bool> present;
+      if (const char *e = presenceOf(v, !isArray || t.itemsCanBeAbsent(), present)) {
+        w.fail(e);
         break;
       }
       const util::span<const bool> p(present.data(), present.size());
@@ -534,12 +578,14 @@ bool writeElement(RecordWriter &w, FieldType t, const Value &v, const RefFn &onR
 
 bool writeValue(const RecordType &type, const Value &record, RecordSink &sink, const RefFn &onRef, const char **err)
 {
-  util::Vector<bool, 16> present;
+  ValueList<bool> present;
   const bool shaped = record.present && record.kind == FieldKind::Struct &&
-                      record.items.size() == size_t(type.fieldCount()) && presenceOf(record, true, present);
-  if (!shaped) {
+                      record.items.size() == size_t(type.fieldCount());
+  const char *e = shaped ? presenceOf(record, true, present)
+                         : "record: the record's value isn't a Struct of the type's fields";
+  if (e) {
     if (err) {
-      *err = "record: the record's value isn't a Struct of the type's fields";
+      *err = e;
     }
     return false;
   }

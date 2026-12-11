@@ -21,14 +21,25 @@
  * `onRef(first, count)` for each Ref (count 1) and each kept value with Refs,
  * in the order the record will hold them (depth first, as written). A client
  * that edited the tree builds the record's new table from those calls: for
- * each, append the rows its old ordinals first .. first + count - 1 name. So
- * an ordinal is the client's handle; a Ref the client adds may hold any
- * handle its callback understands.
+ * each, append the rows its old ordinals first .. first + count - 1 name.
+ *
+ * So an ordinal is the client's own handle, and writeValue() passes it through
+ * unread. A Ref the client adds needs a handle that names no old row: use one
+ * at or above kNewRefHandle (2^32). A record holds at most kMaxRecordRefs
+ * (2^32 - 1) Refs, so no old row is that high. onRef() is called as each
+ * element is written, before the record is finished: when writeValue() fails,
+ * the table built so far is partial and must be thrown away.
  *
  * **Hostile input.** readValue() charges every allocation to the client's
- * callback before making it (a list of n Values as n * sizeof(Value), a String
- * as its length), allocates with alloc::tryAlloc, and recurses only as deep as
- * the type nests (kMaxTypeDepth). It never aborts.
+ * callback before making it, allocates with alloc::tryAlloc, and recurses only
+ * as deep as the type nests (kMaxTypeDepth). It never aborts. What it charges
+ * is the payload: a list of n Values as n * sizeof(Value), a String, Bytes or
+ * kept element as its length. The allocator's header and malloc's own
+ * overhead (some tens of bytes per allocation) aren't charged, so for many
+ * small allocations the memory used can approach twice the budget. The most a
+ * byte of input can be charged is about 650 bytes on a 64-bit build: an array
+ * whose items are Structs of 8 fields, every field absent, takes one byte per
+ * item and is charged 9 * sizeof(Value) for it.
  *
  * ## Matching fields
  *
@@ -56,6 +67,10 @@ namespace litestl::io {
 
 /** A list for the tree: grows only through alloc::tryAlloc, and says so when
  * memory runs out instead of aborting. Move-only. */
+/** A Ref's handle that names no row of a record's table as read: a client
+ * that adds Refs to a tree gives them handles from here up. */
+inline constexpr uint64_t kNewRefHandle = uint64_t(1) << 32;
+
 template <typename T> class ValueList {
 public:
   ValueList() = default;
@@ -66,15 +81,19 @@ public:
     b.data_ = nullptr;
     b.size_ = b.cap_ = 0;
   }
+  /** Safe when `b` lives inside this list (`v = std::move(v.items[0])`):
+   * b's buffer is taken before this list's elements are destroyed. */
   ValueList &operator=(ValueList &&b) noexcept
   {
     if (this != &b) {
-      clear();
-      data_ = b.data_;
-      size_ = b.size_;
-      cap_ = b.cap_;
+      T *d = b.data_;
+      const size_t size = b.size_, cap = b.cap_;
       b.data_ = nullptr;
       b.size_ = b.cap_ = 0;
+      clear();
+      data_ = d;
+      size_ = size;
+      cap_ = cap;
     }
     return *this;
   }
@@ -205,7 +224,12 @@ private:
  * | Unknown (kept) | first Ref's ordinal | Ref count | | the element's bytes | |
  *
  * A kept value may stand for an element of any type, known or not: it is
- * written back with raw(), which checks it against the type. */
+ * written back with raw(), which checks it against the type.
+ *
+ * The members are public, but writeElement() refuses a value a read couldn't
+ * have made: `bits` out of range for Bool, an integer kind or F32, an Enum
+ * item or Flags bit past the type's items, a fixed array of another count. So
+ * a tree that writeValue() accepts reads back equal. */
 class Value {
 public:
   FieldKind kind = FieldKind::Unknown;
@@ -220,11 +244,13 @@ public:
   Value(Value &&) noexcept = default;
   Value &operator=(Value &&) noexcept = default;
 
-  /* Setters for scalars: each makes the value present and of that kind, and
-   * keeps an integer as the field would (I8 holds -128 to 127, and so on). */
+  /* Setters for scalars: each makes the value present and of that kind. */
   void setBool(bool v);
-  void setInt(FieldKind kind, int64_t v);
-  void setUInt(FieldKind kind, uint64_t v);
+  /** kind is I8 .. I64 and v fits it (I8 holds -128 to 127, and so on); else
+   * false, and the value absent. */
+  [[nodiscard]] bool setInt(FieldKind kind, int64_t v);
+  /** kind is U8 .. U64 and v fits it; else false, and the value absent. */
+  [[nodiscard]] bool setUInt(FieldKind kind, uint64_t v);
   void setF32(float v);
   void setF64(double v);
   void setRef(uint64_t ordinal);
@@ -264,7 +290,8 @@ public:
     return std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size());
   }
 
-  /** A deep copy; false when memory runs out (out is then absent). */
+  /** A deep copy; false when memory runs out (out is then absent). `out`
+   * may be this value or one inside it. */
   bool clone(Value &out) const;
   /** Deep equality of every member that the kind uses. */
   bool operator==(const Value &b) const;
@@ -290,7 +317,9 @@ bool readValue(const RecordType &type,
  * charging through the reader. False when the reader fails. */
 bool readElement(RecordReader &r, Value &out);
 
-/** Writes `record` (a Struct of the type's fields) as a record of `type`. */
+/** Writes `record` (a Struct of the type's fields) as a record of `type`.
+ * onRef is called as the Refs are written; on failure the calls so far
+ * describe a record that was never finished. */
 bool writeValue(const RecordType &type,
                 const Value &record,
                 RecordSink &sink,
@@ -330,10 +359,17 @@ struct FieldMatch {
  * 3. Else none.
  *
  * The answer depends only on the name, so file fields that share a name get
- * the same answer; the client decides between them. Nested Structs aren't
- * matched: call matchFields on the two fields' types, with the aliases that
- * level has (none, as coredcc uses it). False when out's size isn't the
- * file's field count, or either isn't a Struct. */
+ * the same answer. Two file fields of different names can get one answer
+ * too: a file with `rough` and `roughness`, where `roughness` lists `rough`
+ * as a former name. The client decides between them (say, by preferring a
+ * match that isn't byAlias). Nested Structs aren't matched: call matchFields
+ * on the two fields' types, with the aliases that level has (none, as coredcc
+ * uses it).
+ *
+ * The program's names and former names are indexed once, so the cost is
+ * linear in the file's fields (times log of the program's). False when out's
+ * size isn't the file's field count, either isn't a Struct, or memory for the
+ * index runs out. */
 bool matchFields(FieldType file,
                  FieldType program,
                  util::span<const FieldAlias> aliases,

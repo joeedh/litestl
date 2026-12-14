@@ -573,6 +573,7 @@ call means: coredcc's `ForeignDispatcher` maps its slots to method descriptors.
 - `backend.foreignHandle(obj)` returns `obj`'s handle and adds a count.
   - An object has one handle while it is registered.
   - Handles are never reused.
+  - A call that throws (a bad argument, or no stack left) adds no count and leaves no handle.
   - `foreignCount()` returns the number of live handles.
 - The generator emits `<Name>Impl` next to the bound interface of every `isInterface`
   struct. That is the type a JS implementation declares

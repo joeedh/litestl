@@ -133,6 +133,11 @@ public:
     }
     napi_value map = ref(byObject_);
     napi_value known = callMethod(env_, map, "get", 1, &obj);
+    /* A call into JS fails when the stack is nearly full. The exception stays pending
+     * for the caller, and no handle is made that nobody would hear of. */
+    if (pendingException(env_)) {
+      return nullptr;
+    }
     if (typeOf(env_, known) == napi_number) {
       uint32_t h = 0;
       napi_get_value_uint32(env_, known, &h);
@@ -145,9 +150,13 @@ public:
     const uint32_t h = next_++;
     napi_ref r;
     napi_create_reference(env_, obj, 1, &r);
-    byHandle_[h] = {r, 1};
     napi_value args[2] = {obj, number(h)};
     callMethod(env_, map, "set", 2, args);
+    if (pendingException(env_)) {
+      napi_delete_reference(env_, r);
+      return nullptr;
+    }
+    byHandle_[h] = {r, 1};
     return number(h);
   }
 

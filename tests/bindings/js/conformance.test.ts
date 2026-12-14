@@ -419,6 +419,35 @@ describe(`binding conformance (${backend.kind})`, () => {
     fx.probeRelease(again)
   })
 
+  test('foreign dispatch: a foreignHandle call that runs out of stack leaves no handle', () => {
+    const before = backend.foreignCount()
+    const got: number[] = []
+    let threw = 0
+    let tries = 0
+    /* On the way back out of the overflow, each of the deepest frames asks for a handle with a
+     * little more stack than the one below it. Some of those calls fail part way through. */
+    const dive = (): void => {
+      try {
+        dive()
+      } catch (e) {
+        if (tries++ < 2000) {
+          try {
+            got.push(backend.foreignHandle({}))
+          } catch {
+            threw++
+          }
+        }
+        throw e
+      }
+    }
+    assert.throws(dive, RangeError)
+    assert.ok(threw > 0, 'some calls ran out of stack')
+    assert.ok(got.length > 0, 'some calls succeeded')
+    assert.equal(backend.foreignCount(), before + got.length, 'a failed call left no handle')
+    for (const h of got) fx.probeRelease(h)
+    assert.equal(backend.foreignCount(), before)
+  })
+
   test('foreign dispatch: converters', () => {
     backend.setForeignConverter('fixture::Vec2', {
       arg: (w) => ({x: (w as Vec2).x, y: (w as Vec2).y}),

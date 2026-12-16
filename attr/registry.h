@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 
+#include "../util/type_tags.h"
 #include "column_base.h"
 
 namespace litestl::attr {
@@ -64,10 +65,11 @@ private:
                              const void *tag,
                              const char **err);
 
+  /* One tag per column class in the whole process, even with the attr users split between a
+   * DLL and an executable (a function-local static is one per module). */
   template <typename Col> static const void *class_tag()
   {
-    static const char tag = 0;
-    return &tag;
+    return util::typeKey<Col>();
   }
 
   mutable std::mutex mutex_;

@@ -4,6 +4,12 @@
 
 namespace litestl::attr {
 
+uint64_t next_version()
+{
+  static std::atomic<uint64_t> counter{0};
+  return counter.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 namespace {
 template <typename E, int... Ns> void add_vecs(ColumnTypeRegistry &r)
 {

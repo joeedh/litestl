@@ -32,6 +32,7 @@
 #include "../util/hash128.h"
 #include "../util/memory.h"
 #include "../util/string.h"
+#include "../util/type_tags.h"
 #include "../util/vector.h"
 
 namespace litestl::attr {
@@ -293,10 +294,10 @@ public:
     key_ = util::string(std::string(key));
   }
 
+  /* One tag per pool class in the whole process, even across a DLL boundary. */
   static const void *static_tag()
   {
-    static const char tag = 0;
-    return &tag;
+    return util::typeKey<InternPool>();
   }
   const void *class_tag() const override
   {

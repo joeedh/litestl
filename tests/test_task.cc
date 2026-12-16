@@ -55,7 +55,7 @@ void test_band_override_takes_effect()
   {
     std::atomic<int> calls{0};
     task::parallel_for(IndexRange(1000), [&](IndexRange) { calls.fetch_add(1); }, 1);
-    test_assert(calls.load() == std::min(1000, task::worker_count()));
+    test_assert(calls.load() == std::min(1000, task::pool_worker_count()));
   }
 }
 

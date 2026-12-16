@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../util/string.h"
 #include "../util/vector.h"
 
@@ -5,20 +7,20 @@ namespace litestl::path {
 using util::string;
 using util::Vector;
 
-bool isSep(string path)
+inline bool isSep(string path)
 {
   // XXX
   return path[0] == '/';
 }
 
-bool isSep(char path)
+inline bool isSep(char path)
 {
   // XXX
   return path == '/';
 }
 
 namespace detail {
-string trimSlashes(string path, string &prefixOut, string &suffixOut)
+inline string trimSlashes(string path, string &prefixOut, string &suffixOut)
 {
   path = path.trim();
   string prefix = "";
@@ -38,7 +40,7 @@ string trimSlashes(string path, string &prefixOut, string &suffixOut)
 }
 } // namespace detail
 
-string dirname(string path)
+inline string dirname(string path)
 {
   string prefix = "";
   string suffix = "";
@@ -51,7 +53,7 @@ string dirname(string path)
   return prefix + parts.join("/");
 }
 
-string basename(string path)
+inline string basename(string path)
 {
   auto parts = path.trim().split('/');
   int i = parts.size() - 1;
@@ -64,7 +66,7 @@ string basename(string path)
   return "";
 }
 
-Vector<string> split(string path)
+inline Vector<string> split(string path)
 {
   string prefix;
   string suffix;
@@ -72,7 +74,7 @@ Vector<string> split(string path)
   return path.split('/');
 }
 
-string relative(string basepath, string path)
+inline string relative(string basepath, string path)
 {
   auto baseparts = split(basepath);
   auto parts = split(path);

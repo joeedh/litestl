@@ -4,6 +4,7 @@
 #include "binding_bind.h"
 #include "binding_method.h"
 #include "binding_types.h"
+#include "../util/type_tags.h"
 #include "../util/vector.h"
 #include <concepts>
 #include <cstring>
@@ -97,15 +98,11 @@ struct _StructBase : public BindingBase {
   }
 };
 
-/* Not const: identical read-only statics may be folded together by the linker (/OPT:ICF). */
-template <typename T> struct TypeKeyHolder {
-  static inline char key = 0;
-};
-
-/** The key Struct<T> stores in _StructBase::typeKey. */
+/** The key Struct<T> stores in _StructBase::typeKey: one per type in the whole process, even
+ * with litestl in a DLL and in an executable (util/type_tags.h). */
 template <typename T> const void *typeKeyOf()
 {
-  return &TypeKeyHolder<std::remove_cv_t<T>>::key;
+  return util::typeKey<std::remove_cv_t<T>>();
 }
 
 template <typename T> struct DestructorThunk {

@@ -32,11 +32,14 @@ using litestl::util::Vector;
 
 namespace detail {
 
+/* Where these live matters: an inline variable (or a thread_local one) gets a copy in each
+ * DLL and executable that uses it on Windows, so each is behind a function defined once, in
+ * task.cc. */
 /* True on pool worker threads (set at the top of worker_main). */
-inline thread_local bool tl_in_pool_worker = false;
+bool &tl_in_pool_worker();
 /* Per-thread band-count override for parallel_for (0 = default); see
  * ScopedBandCount. */
-inline thread_local int tl_band_override = 0;
+int &tl_band_override();
 
 #ifdef __cpp_lib_hardware_interference_size
 constexpr size_t kCacheLine = std::hardware_destructive_interference_size;
@@ -224,7 +227,7 @@ struct TaskPool {
    */
   void worker_main(int id)
   {
-    tl_in_pool_worker = true;
+    tl_in_pool_worker() = true;
     for (;;) {
       ThreadMain task;
       if (try_get_task(id, task)) {
@@ -309,14 +312,14 @@ struct TaskPool {
 };
 
 /** The single global pool instance (defined in task.cc). */
-extern TaskPool pool;
+TaskPool &global_pool();
 
 } // namespace detail
 
 /** Submits @p cb for asynchronous execution on the worker pool. */
 template <typename Callback> static void run(Callback cb)
 {
-  detail::pool.submit(detail::pool.next_target(), std::move(cb));
+  detail::global_pool().submit(detail::global_pool().next_target(), std::move(cb));
 }
 
 /**
@@ -352,8 +355,8 @@ void parallel_for(util::IndexRange range, Callback cb, int grain_size = 1)
   const int outer_end = range.start + range.size;
   const int task_count = (range.size + grain_size - 1) / grain_size;
 
-  const int band_limit = detail::tl_band_override > 0 ? detail::tl_band_override :
-                                                       detail::pool.worker_count();
+  const int band_limit = detail::tl_band_override() > 0 ? detail::tl_band_override() :
+                                                       detail::global_pool().worker_count();
   const int submission_count = (std::min)(band_limit, task_count);
 
   /* Band s spans grain-chunks [first_task, last_task); as one contiguous
@@ -410,16 +413,17 @@ void parallel_for(util::IndexRange range, Callback cb, int grain_size = 1)
   };
 
   BandTask tasks[LITESTL_WORKERS_COUNT]{};
+  detail::TaskPool &pool = detail::global_pool();
   for (int s = 0; s < farmed; s++) {
     tasks[s] =
         BandTask{band_start(s), band_end(s), &cb, &remaining, &done_mutex, &done_cv};
-    detail::pool.push(detail::pool.next_target(), util::function_ref<void()>(tasks[s]));
+    pool.push(pool.next_target(), util::function_ref<void()>(tasks[s]));
   }
   // One announcement for the whole fan-out: the pool mutex is global, so a
   // lock/notify per band serializes the submissions against each other and
   // against every worker waking up to take one.
   if (farmed > 0) {
-    detail::pool.publish(farmed);
+    pool.publish(farmed);
   }
 
   /* Wait for the farmed bands before this frame unwinds, even if the inline
@@ -456,13 +460,13 @@ void parallel_for(util::IndexRange range, Callback cb, int grain_size = 1)
 /** True when called from a pool worker thread. */
 inline bool in_pool_worker()
 {
-  return detail::tl_in_pool_worker;
+  return detail::tl_in_pool_worker();
 }
 
 /** The pool's worker count (the machine's cores, at most LITESTL_WORKERS_COUNT). */
 inline int pool_worker_count()
 {
-  return detail::pool.worker_count();
+  return detail::global_pool().worker_count();
 }
 
 /**
@@ -474,13 +478,13 @@ inline int pool_worker_count()
  */
 class ScopedBandCount {
 public:
-  explicit ScopedBandCount(int n) : prev_(detail::tl_band_override)
+  explicit ScopedBandCount(int n) : prev_(detail::tl_band_override())
   {
-    detail::tl_band_override = std::clamp(n, 1, LITESTL_WORKERS_COUNT);
+    detail::tl_band_override() = std::clamp(n, 1, LITESTL_WORKERS_COUNT);
   }
   ~ScopedBandCount()
   {
-    detail::tl_band_override = prev_;
+    detail::tl_band_override() = prev_;
   }
   ScopedBandCount(const ScopedBandCount &) = delete;
   ScopedBandCount &operator=(const ScopedBandCount &) = delete;

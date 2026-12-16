@@ -110,12 +110,9 @@ template <ColumnValue T> inline bool bit_equal(const T &a, const T &b)
 }
 
 /** Process-wide version stamps: every mutation of any store ends up with a
- * never-before-seen value, so stamps from diverged copies can't collide. */
-inline uint64_t next_version()
-{
-  static std::atomic<uint64_t> counter{0};
-  return counter.fetch_add(1, std::memory_order_relaxed) + 1;
-}
+ * never-before-seen value, so stamps from diverged copies can't collide. Defined in
+ * registry.cc: an inline counter would be one per DLL and executable. */
+uint64_t next_version();
 
 /* ------------------------------------------------------------------------
  * PagedStore

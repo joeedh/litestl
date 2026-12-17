@@ -802,7 +802,10 @@ void test_amd()
   int32_t gcs = 0, merged = 0, mass = 0;
   const int64_t ncases = test::cases(300);
   for (int64_t c = 0; c < ncases; c++) {
-    const int32_t n = int32_t(1 + rng.below(c < 100 ? 30 : 600));
+    /* The first third of the cases are small graphs, as before at 300 cases (c < 100). A fixed
+     * "c < 100" left no large case at all when LITESTL_TEST_SCALE_DIV=4 (the sanitizer presets) cut
+     * the run to 75, so there was no garbage collection and the assertion below failed. */
+    const int32_t n = int32_t(1 + rng.below(c < ncases / 3 ? 30 : 600));
     const int32_t m = int32_t(rng.below(uint64_t(n) * (1 + rng.below(8))));
     util::Vector<int32_t> edges;
     for (int32_t e = 0; e < m; e++) {

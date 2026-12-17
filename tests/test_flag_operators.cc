@@ -24,10 +24,12 @@ constexpr Bits orAssigned()
 }
 static_assert(orAssigned() == (Bits::A | Bits::B), "|= changes its left operand");
 
-bool isUnsigned(const litestl::binding::BindingBase *b)
+/* Bind<T>() describes T with a Number<T>; reading it as another instantiation (it was
+ * Number<char> for every T) is a type confusion that UBSan's vptr check reports. */
+template <typename T> bool isUnsigned()
 {
-  using N = litestl::binding::types::Number<char>;
-  return (int(reinterpret_cast<const N *>(b)->flags) &
+  const litestl::binding::BindingBase *b = litestl::binding::Bind<T>();
+  return (int(static_cast<const litestl::binding::types::Number<T> *>(b)->flags) &
           int(litestl::binding::NumberFlags::Unsigned)) != 0;
 }
 
@@ -47,13 +49,13 @@ int main()
   b ^= Bits::B | Bits::C;
   test_assert(b == Bits::B);
 
-  test_assert(isUnsigned(Bind<uint8_t>()));
-  test_assert(isUnsigned(Bind<uint16_t>()));
-  test_assert(isUnsigned(Bind<uint32_t>()));
-  test_assert(isUnsigned(Bind<uint64_t>()));
-  test_assert(!isUnsigned(Bind<int8_t>()));
-  test_assert(!isUnsigned(Bind<int32_t>()));
-  test_assert(!isUnsigned(Bind<int64_t>()));
+  test_assert(isUnsigned<uint8_t>());
+  test_assert(isUnsigned<uint16_t>());
+  test_assert(isUnsigned<uint32_t>());
+  test_assert(isUnsigned<uint64_t>());
+  test_assert(!isUnsigned<int8_t>());
+  test_assert(!isUnsigned<int32_t>());
+  test_assert(!isUnsigned<int64_t>());
 
   return test_end();
 }

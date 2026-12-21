@@ -83,20 +83,69 @@ test('the measuring takes well under 5 ms and leaves no exception and the stack 
   assert.equal(Error.stackTraceLimit, 10, 'Error.stackTraceLimit is restored')
 })
 
-test('a measuring from deep in the stack leaves a floor and does not crash', () => {
-  /* 200 KB: the whole recursion still fits, so it measures. 60 and 30 KB: V8 can't compile
-   * the script or run it (it needs about 42 KB), and the floor is the address at install. */
+test('a measuring from deep in the stack gives a floor or none, and does not crash', () => {
+  /* At 200 KB the whole recursion fits, so it measures the limit. Closer in, V8 may throw
+   * at the first call, and the script's outer catch records a floor just below this frame;
+   * whether it compiles the script first depends on the V8 version. */
   for (const above of [200 * KB, 60 * KB, 30 * KB, 10 * KB]) {
     const r = child([], 'deep', String(above))
-    assert.ok(r.second > r.low, `${above}: a floor`)
+    if (r.second === 0) {
+      assert.ok(above < 100 * KB, `${above}: no floor although the stack was ample`)
+      continue
+    }
+    assert.ok(r.second > r.low, `${above}: inside the stack`)
     assert.ok(r.second <= r.frame, `${above}: no higher than the install's own frame`)
     assert.ok(r.second >= r.first - KB, `${above}: not below the limit`)
     if (above >= 100 * KB) {
       assert.ok(Math.abs(r.second - r.first) < KB, `${above}: measured the limit`)
-    } else if (above <= 30 * KB) {
-      assert.ok(r.frame - r.second < 12 * KB, `${above}: the install address, not a measured one`)
     }
   }
+})
+
+/* The script is strict, and failures of Error.stackTraceLimit don't give a false floor. */
+const withStackTraceLimit = (descriptor, body) => {
+  const saved = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')
+  Object.defineProperty(Error, 'stackTraceLimit', {configurable: true, ...descriptor})
+  try {
+    return body()
+  } finally {
+    Object.defineProperty(Error, 'stackTraceLimit', saved)
+  }
+}
+const floorOrNone = (f, what) =>
+  assert.ok(f === 0 || Math.abs(f - floor) < KB, `${what}: floor ${f - floor} bytes from the real one`)
+
+test('an accessor on Error.stackTraceLimit can not reach the native callbacks', () => {
+  /* Sloppy code (this file is strict), whose `.caller` works on a sloppy caller. */
+  const state = {leaked: 'not called'}
+  const setter = new Function(
+    'state',
+    `return function setter(v) {
+       try { state.leaked = setter.caller ? setter.caller.arguments : setter.caller } catch (e) { state.leaked = 'threw' }
+     }`
+  )(state)
+  const f = withStackTraceLimit({get: () => 10, set: setter}, () => addon.measureFloor())
+  const leaked = state.leaked
+  assert.ok(leaked === 'threw' || leaked == null, `the setter reached ${String(leaked)}`)
+  floorOrNone(f, 'a setter that spies')
+})
+
+test('a throwing or read-only Error.stackTraceLimit gives a correct floor or none', () => {
+  const boom = () => {
+    throw new Error('boom')
+  }
+  floorOrNone(withStackTraceLimit({get: boom, set() {}}, () => addon.measureFloor()), 'a throwing getter')
+  floorOrNone(withStackTraceLimit({get: () => 10, set: boom}, () => addon.measureFloor()), 'a throwing setter')
+  floorOrNone(withStackTraceLimit({value: 10, writable: false}, () => addon.measureFloor()), 'read-only')
+  assert.equal(Error.stackTraceLimit, 10)
+})
+
+/* glibc's main thread: CI ran this first, so the bounds are wide. */
+const glibc = process.platform === 'linux' && !!process.report?.getReport().header.glibcVersionRuntime
+test('the floor is near the stack top minus V8 limit (Linux, glibc)', {skip: !glibc || !bounds}, () => {
+  const limit = limitOf(process.execArgv)
+  const d = floor - (bounds.high - limit)
+  assert.ok(d >= -64 * KB && d <= 8 * KB, `floor is ${d} bytes from stack top minus the limit (${limit} bytes)`)
 })
 
 test('a worker thread gets a floor of its own', async () => {

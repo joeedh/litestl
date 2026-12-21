@@ -70,6 +70,11 @@ void die_column_remove()
   Owner o;
   o.g.remove("weight");
 }
+void die_column_rename()
+{
+  Owner o;
+  o.g.rename("weight", "mass");
+}
 void die_pool_intern()
 {
   Owner o;
@@ -140,7 +145,7 @@ static void test_scopes_allow_writes()
     test_assert(o.guard.allows() && o.guard.open_depth() == 1);
     o.pos().set(1, 2.0f);
     o.g.ensure<F>("extra", 0.0f);
-    test_assert(o.g.remove("extra"));
+    test_assert(o.g.rename("extra", "extra2") && o.g.remove("extra2"));
     o.pools.intern<IdPool>(o.ids, 7);
     o.g.resize(44);
   }
@@ -248,6 +253,7 @@ int main(int argc, char **argv)
                  {"resize", die_resize},
                  {"column_add", die_column_add},
                  {"column_remove", die_column_remove},
+                 {"column_rename", die_column_rename},
                  {"pool_intern", die_pool_intern},
                  {"pool_add", die_pool_add},
                  {"group_assign", die_group_assign},

@@ -40,22 +40,30 @@ test('the floor is a real address inside the thread stack', () => {
   assert.ok(floor > bounds.low && floor < addon.frameAddress(), 'between the stack end and here')
 })
 
-test('the floor is within 1 KB of the stack top minus V8 limit (Windows)', {skip: process.platform !== 'win32'}, () => {
-  /* V8 anchors its limit at where the thread's stack starts, which on Windows is StackBase. */
-  const expected = bounds.high - limitOf(process.execArgv)
-  assert.ok(Math.abs(floor - expected) < KB, `floor is ${floor - expected} bytes from the limit`)
+/** Whether `at` is V8's limit for a stack that tops out at `high`. A recent V8 anchors the
+ * limit at the stack's top; an older one at its own first frame, a few KB further down. */
+const nearLimit = (at, high, limit) => at - (high - limit) < KB && high - limit - at < 16 * KB
+
+test('the floor is at the stack top minus V8 limit (Windows)', {skip: process.platform !== 'win32'}, () => {
+  const limit = limitOf(process.execArgv)
+  assert.ok(nearLimit(floor, bounds.high, limit), `floor is ${floor - (bounds.high - limit)} bytes from the limit`)
 })
 
 test('the floor follows --stack-size below the real stack', {skip: process.platform !== 'win32'}, () => {
   for (const kb of [300, 984, 2000]) {
     const r = child([`--stack-size=${kb}`], 'floor')
-    assert.ok(Math.abs(r.floor - (r.high - kb * KB)) < KB, `--stack-size=${kb}: ${r.high - r.floor} below the top`)
+    assert.ok(nearLimit(r.floor, r.high, kb * KB), `--stack-size=${kb}: ${r.high - r.floor} below the top`)
   }
 })
 
-test('a limit beyond the real stack ends the measuring above the real end, and does not kill the process', () => {
-  const r = child(['--stack-size=9000'], 'floor')
-  assert.ok(limitOf(['--stack-size=9000']) > r.high - r.low, 'the limit is past the real stack')
+/* A limit about 1 MB past the real stack, whose size differs by platform and by ulimit. */
+const realKb = bounds ? Math.ceil((bounds.high - bounds.low) / KB) : 0
+const beyond = `--stack-size=${realKb + 1000}`
+const beyondSkip = !bounds ? 'no stack bounds' : realKb > 64 * KB ? `a ${realKb} KB stack is too large to walk` : false
+
+test('a limit beyond the real stack ends the measuring above the real end, and does not kill the process', {skip: beyondSkip}, () => {
+  const r = child([beyond], 'floor')
+  assert.ok(limitOf([beyond]) > r.high - r.low, 'the limit is past the real stack')
   assert.ok(r.floor > r.low + 32 * KB, 'stopped short of the real end')
   assert.ok(r.floor < r.low + 160 * KB, `and close to it: ${(r.floor - r.low) / KB} KB above`)
 })

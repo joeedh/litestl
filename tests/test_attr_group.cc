@@ -704,10 +704,34 @@ static void test_filtered_hash_and_version()
   test_assert(snap.version() != g.version()); /* diverged copies never collide */
 }
 
+static void test_rename()
+{
+  AttrGroup g(4);
+  g.add_builtin<Column<float>>("pos");
+  auto *w = g.ensure<Column<float>>("weight", 1.0f, ColumnFlags::Topo);
+  g.ensure<Column<float>>("other");
+  g.resize(40);
+  w->set(7, 3.0f);
+  const uint64_t schema = g.schema_version(), data = w->version();
+  AttrGroup before = g;
+  test_assert(!g.rename("pos", "p") && !g.rename("none", "n") && !g.rename("weight", "other"));
+  test_assert(!g.rename("weight", "weight") && !g.rename("weight", "pos"));
+  test_assert(g.schema_version() == schema);
+  test_assert(g.rename("weight", "mass") && !g.find_any("weight"));
+  test_assert(g.find<Column<float>>("mass") == w && g.name(1) == "mass" && g.column_count() == 3);
+  test_assert(w->get(7) == 3.0f && w->get(8) == 1.0f && w->flags() == ColumnFlags::Topo);
+  test_assert(g.schema_version() != schema && w->version() == data);
+  /* a copy keeps its own names */
+  test_assert(before.find_any("weight") && !before.find_any("mass"));
+  test_assert(!(g.content_hash() == before.content_hash()));
+  test_assert(g.rename("mass", "weight") && g.content_hash() == before.content_hash());
+}
+
 int main()
 {
   const size_t baseline = alloc::getMemorySize();
   test_builtins_and_lookup();
+  test_rename();
   test_permute_and_faceside();
   test_mix();
   test_open_extension_and_custom();

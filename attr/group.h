@@ -143,6 +143,11 @@ public:
 
   /** False for builtin columns or unknown names. */
   bool remove(std::string_view name);
+  /** Gives dynamic column @p from the name @p to. The column keeps its place,
+   * values, version and policy, and pointers to it stay valid; schema_version()
+   * moves. False, with nothing changed, for a builtin column, an unknown name
+   * and a name that is taken (its own included). */
+  bool rename(std::string_view from, std::string_view to);
 
   void swap(uint32_t a, uint32_t b);
   /** old_to_new: injective, values < new_size or ColumnBase::kDropped. */

@@ -179,6 +179,18 @@ bool AttrGroup::remove(std::string_view name)
   return true;
 }
 
+bool AttrGroup::rename(std::string_view from, std::string_view to)
+{
+  const int i = index_of(from);
+  if (i < 0 || uint32_t(i) < builtins_ || index_of(to) >= 0) {
+    return false;
+  }
+  check_guard("a column rename");
+  cols_[i].name = util::string(std::string(to).c_str());
+  schema_version_ = next_version();
+  return true;
+}
+
 void AttrGroup::swap(uint32_t a, uint32_t b)
 {
   for (int i = 0; i < cols_.size(); i++) {

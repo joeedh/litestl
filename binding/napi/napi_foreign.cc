@@ -3,6 +3,8 @@
  * conformance tests; see documentation/binding.md, "Foreign dispatch". */
 #include "napi_runtime.h"
 
+#include "napi_stack.h"
+
 #include "../foreign.h"
 #include "../../util/alloc.h"
 
@@ -118,7 +120,10 @@ public:
     napi_create_string_utf8(env_, "new WeakMap()", NAPI_AUTO_LENGTH, &src);
     napi_run_script(env_, src, &map);
     napi_create_reference(env_, map, 1, &byObject_);
-    host_ = {&ForeignHost::callThunk, &ForeignHost::releaseThunk, this};
+    host_ = {&ForeignHost::callThunk,
+             &ForeignHost::releaseThunk,
+             this,
+             measureStackFloor(env_)};
   }
 
   const foreign::Host *host() const
@@ -255,13 +260,19 @@ private:
     if (it == byHandle_.end() || --it->second.count > 0) {
       return;
     }
-    napi_handle_scope hs;
-    napi_open_handle_scope(env_, &hs);
-    napi_value obj = ref(it->second.obj);
-    callMethod(env_, ref(byObject_), "delete", 1, &obj);
+    /* Below the floor V8 can abort the process on a call into JS, and destructors can run
+     * at any depth. The WeakMap entry stays, harmless: registerObject() takes a stale
+     * handle for a new one. */
+    const void *floor = foreign::stackFloor();
+    if (!floor || LSTL_FRAME_ADDRESS() >= floor) {
+      napi_handle_scope hs;
+      napi_open_handle_scope(env_, &hs);
+      napi_value obj = ref(it->second.obj);
+      callMethod(env_, ref(byObject_), "delete", 1, &obj);
+      napi_close_handle_scope(env_, hs);
+    }
     napi_delete_reference(env_, it->second.obj);
     byHandle_.erase(it);
-    napi_close_handle_scope(env_, hs);
   }
 
   bool

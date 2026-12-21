@@ -117,4 +117,11 @@ for (const [kind, file] of [
     failed = true
   }
 }
+if (opts.napi) {
+  console.log(`== napi stack floor: ${opts.napi}`)
+  const env = {LSTL_FIXTURE: resolve(opts.napi)}
+  if (run(process.execPath, ['--test', '--test-reporter=spec', join(here, 'stack_floor.test.mjs')], env) !== 0) {
+    failed = true
+  }
+}
 process.exit(failed ? 1 : 0)

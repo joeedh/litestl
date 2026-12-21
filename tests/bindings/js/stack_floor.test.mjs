@@ -1,0 +1,190 @@
+// The N-API host's stack floor (binding/napi/napi_stack.h; documentation/binding.md,
+// "Foreign dispatch"): how it is measured and what it guards. N-API only; run.mjs runs
+// this with LSTL_FIXTURE set to the addon.
+import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
+import {createRequire} from 'node:module'
+import {dirname, join} from 'node:path'
+import {test} from 'node:test'
+import {fileURLToPath} from 'node:url'
+import {Worker} from 'node:worker_threads'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const file = process.env.LSTL_FIXTURE
+if (!file) {
+  throw new Error('LSTL_FIXTURE is not set (run through run.mjs)')
+}
+const addon = createRequire(import.meta.url)(file)
+const KB = 1024
+
+/** V8's stack limit in bytes: --stack-size (in KB) when given, else its 984 KB default. */
+const limitOf = (execArgv) => {
+  const flag = execArgv.find((a) => a.startsWith('--stack-size='))
+  return (flag ? Number(flag.slice('--stack-size='.length)) : 984) * KB
+}
+
+/** Runs the child script in a new Node and returns its JSON line. */
+const child = (nodeFlags, ...args) => {
+  const r = spawnSync(process.execPath, [...nodeFlags, join(here, 'stack_floor_child.cjs'), file, ...args], {
+    encoding: 'utf8',
+  })
+  assert.equal(r.status, 0, `child ${nodeFlags} ${args} failed (status ${r.status}, signal ${r.signal}): ${r.stderr}`)
+  return JSON.parse(r.stdout.trim().split('\n').pop())
+}
+
+const bounds = addon.stackBounds()
+const floor = addon.stackFloor()
+
+test('the floor is a real address inside the thread stack', () => {
+  assert.ok(bounds, 'this platform can find the stack')
+  assert.ok(floor > bounds.low && floor < addon.frameAddress(), 'between the stack end and here')
+})
+
+test('the floor is within 1 KB of the stack top minus V8 limit (Windows)', {skip: process.platform !== 'win32'}, () => {
+  /* V8 anchors its limit at where the thread's stack starts, which on Windows is StackBase. */
+  const expected = bounds.high - limitOf(process.execArgv)
+  assert.ok(Math.abs(floor - expected) < KB, `floor is ${floor - expected} bytes from the limit`)
+})
+
+test('the floor follows --stack-size below the real stack', {skip: process.platform !== 'win32'}, () => {
+  for (const kb of [300, 984, 2000]) {
+    const r = child([`--stack-size=${kb}`], 'floor')
+    assert.ok(Math.abs(r.floor - (r.high - kb * KB)) < KB, `--stack-size=${kb}: ${r.high - r.floor} below the top`)
+  }
+})
+
+test('a limit beyond the real stack ends the measuring above the real end, and does not kill the process', () => {
+  const r = child(['--stack-size=9000'], 'floor')
+  assert.ok(limitOf(['--stack-size=9000']) > r.high - r.low, 'the limit is past the real stack')
+  assert.ok(r.floor > r.low + 32 * KB, 'stopped short of the real end')
+  assert.ok(r.floor < r.low + 160 * KB, `and close to it: ${(r.floor - r.low) / KB} KB above`)
+})
+
+test('the measuring takes well under 5 ms and leaves no exception and the stack trace limit alone', () => {
+  addon.measureFloor() /* once to warm */
+  const runs = []
+  for (let i = 0; i < 20; i++) {
+    const t = process.hrtime.bigint()
+    const f = addon.measureFloor()
+    runs.push(Number(process.hrtime.bigint() - t) / 1e6)
+    assert.ok(Math.abs(f - floor) < KB, 'repeats give the same floor')
+  }
+  runs.sort((x, y) => x - y)
+  console.log(`# measuring: median ${runs[10].toFixed(3)} ms, max ${runs[19].toFixed(3)} ms`)
+  assert.ok(runs[10] < 5, `median ${runs[10]} ms`)
+  assert.equal(Error.stackTraceLimit, 10, 'Error.stackTraceLimit is restored')
+})
+
+test('a measuring from deep in the stack leaves a floor and does not crash', () => {
+  /* 200 KB: the whole recursion still fits, so it measures. 60 and 30 KB: V8 can't compile
+   * the script or run it (it needs about 42 KB), and the floor is the address at install. */
+  for (const above of [200 * KB, 60 * KB, 30 * KB, 10 * KB]) {
+    const r = child([], 'deep', String(above))
+    assert.ok(r.second > r.low, `${above}: a floor`)
+    assert.ok(r.second <= r.frame, `${above}: no higher than the install's own frame`)
+    assert.ok(r.second >= r.first - KB, `${above}: not below the limit`)
+    if (above >= 100 * KB) {
+      assert.ok(Math.abs(r.second - r.first) < KB, `${above}: measured the limit`)
+    } else if (above <= 30 * KB) {
+      assert.ok(r.frame - r.second < 12 * KB, `${above}: the install address, not a measured one`)
+    }
+  }
+})
+
+test('a worker thread gets a floor of its own', async () => {
+  const code = `
+    const {parentPort, workerData} = require('node:worker_threads')
+    const a = require(workerData)
+    parentPort.postMessage({floor: a.stackFloor(), frame: a.frameAddress(), ...a.stackBounds()})`
+  const inWorker = (stackSizeMb) =>
+    new Promise((resolve, reject) => {
+      const w = new Worker(code, {eval: true, workerData: file, resourceLimits: {stackSizeMb}})
+      w.once('message', resolve)
+      w.once('error', reject)
+    })
+  const [big, small] = [await inWorker(4), await inWorker(2)]
+  for (const w of [big, small]) {
+    assert.ok(w.floor > w.low && w.floor < w.frame && w.frame <= w.high, 'inside the worker stack')
+    assert.notEqual(w.floor, floor)
+    assert.ok(w.high - w.floor < w.high - w.low, 'the worker has its own limit')
+  }
+  /* Node keeps back the same amount of each worker's stack, whatever that amount is, so
+   * the two floors differ by the difference in stack size. */
+  const [bigDepth, smallDepth] = [big.high - big.floor, small.high - small.floor]
+  assert.ok(bigDepth < 4096 * KB && smallDepth < 2048 * KB, 'each floor is inside its stack size')
+  assert.ok(Math.abs(bigDepth - smallDepth - 2048 * KB) < 16 * KB, `${bigDepth} and ${smallDepth}`)
+  assert.equal(addon.stackFloor(), floor, 'the main thread keeps its own')
+})
+
+/* ---- the guards ---- */
+
+const handleFor = (impl) => addon.foreignHandle(impl)
+
+test('foreign::call below the floor fails cleanly, and the same call above it works', () => {
+  const h = handleFor({scale: (x) => x * 2})
+  try {
+    assert.equal(addon.rawProbeScale(h, 1.25), 2.5, 'above the floor')
+    /* A floor above this frame: every call is below it. */
+    addon.setStackFloor(addon.frameAddress() + 64 * KB)
+    assert.ok(Number.isNaN(addon.rawProbeScale(h, 1.25)), 'below the floor')
+    assert.match(addon.rawProbeError(), /too little stack left to call into a script/)
+    assert.match(addon.rawProbeError(), /scale/, 'names the method')
+    assert.equal(addon.foreignCount() > 0, true, 'the handle is still there')
+  } finally {
+    addon.setStackFloor(floor)
+  }
+  assert.equal(addon.rawProbeScale(h, 2), 4, 'above the floor again')
+  addon.rawProbeRelease(h)
+})
+
+test('a floor of null turns the guard off', () => {
+  const h = handleFor({scale: (x) => x * 2})
+  try {
+    addon.setStackFloor(0)
+    assert.equal(addon.stackFloor(), 0)
+    assert.equal(addon.rawProbeScale(h, 3), 6)
+  } finally {
+    addon.setStackFloor(floor)
+  }
+  addon.rawProbeRelease(h)
+})
+
+test('release below the floor makes no call into JS and leaks nothing', () => {
+  const proto = WeakMap.prototype
+  const real = proto.delete
+  let deletes = 0
+  proto.delete = function (k) {
+    deletes++
+    return real.call(this, k)
+  }
+  try {
+    const memBefore = addon.getMemSize()
+    const countBefore = addon.foreignCount()
+    const obj = {scale: (x) => x * 2}
+    const h = handleFor(obj)
+    const h2 = handleFor({scale: (x) => x * 3})
+    assert.equal(addon.foreignCount(), countBefore + 2)
+
+    addon.setStackFloor(addon.frameAddress() + 64 * KB)
+    addon.rawProbeRelease(h)
+    addon.setStackFloor(floor)
+    assert.equal(deletes, 0, 'no WeakMap.delete ran below the floor')
+    assert.equal(addon.foreignCount(), countBefore + 1, 'the native side was released')
+
+    /* The WeakMap still maps obj to the dead handle h; a new registration must cope. */
+    const again = handleFor(obj)
+    assert.ok(again > h, 'a new handle, never the stale one')
+    assert.equal(addon.rawProbeScale(again, 1), 2, 'and it works')
+    addon.rawProbeScale(h, 1)
+    assert.match(addon.rawProbeError(), /unknown foreign handle/, 'the stale handle is dead')
+
+    addon.rawProbeRelease(again)
+    assert.equal(deletes, 1, 'above the floor release still deletes')
+    addon.rawProbeRelease(h2)
+    assert.equal(addon.foreignCount(), countBefore)
+    assert.equal(addon.getMemSize(), memBefore, 'no native memory left')
+  } finally {
+    proto.delete = real
+    addon.setStackFloor(floor)
+  }
+})

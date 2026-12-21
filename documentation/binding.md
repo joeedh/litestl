@@ -630,6 +630,46 @@ call means: coredcc's `ForeignDispatcher` maps its slots to method descriptors.
   env cleanup hook. Calls from other threads fail ("no foreign host"). Each call runs
   in its own handle scope, and any pending exception is cleared.
 
+**The stack floor (N-API).**
+- V8 aborts the whole process, instead of throwing, when something calls into it or throws
+  while the stack is more than about 40 KB below V8's stack limit. V8 checks the limit only
+  on entry to a JS function, so C++ that runs between two such checks can get that far.
+- The floor is the lowest stack address at which V8 still runs JS on this thread. The host
+  measures it when it is installed and keeps it in `Host::stackFloor`. `setHost()` makes it
+  the thread's, and `foreign::stackFloor()` returns it (null for no floor: the WASM hosts, no
+  host). `foreign::setStackFloor(p)` replaces it; null turns the guards off. It is per
+  thread, so a worker has its own.
+- Measuring (`measureStackFloor`, `napi_stack.cc`):
+  - A script run with `napi_run_script` recurses in plain JS until V8 throws RangeError. The
+    deepest frame that survives catches it and calls a native function once, which records
+    its frame address. The script sets `Error.stackTraceLimit` to 0 while it runs and puts it
+    back, and leaves no exception pending.
+  - Frame addresses come from `LSTL_FRAME_ADDRESS()` (`_AddressOfReturnAddress()` or
+    `__builtin_frame_address(0)`), never from a local, which a sanitizer may move.
+  - It takes 0.2 to 0.6 ms, and the floor lies a few hundred bytes below V8's limit.
+- It fails safe in three cases:
+  - **A limit beyond the real stack** (`node --stack-size=9000`). A native call every 32
+    frames compares the frame address with the thread's real stack end
+    (`GetCurrentThreadStackLimits`, `pthread_getattr_np`, `pthread_get_stackaddr_np`). Within
+    64 KB of it the recursion stops, and that address is the floor.
+  - **No way to find the real stack** on a platform: nothing is measured and there is no
+    floor, so the guards are off.
+  - **Too little stack to measure** (the addon is loaded deep in a call stack, and V8 can't
+    compile or run the script): the script returns without calling the native function, and
+    the floor is the frame address at install.
+- What it refuses:
+  - `foreign::call` below the floor fails with "too little stack left to call into a script
+    (method)", through the usual `error` out-parameter, without entering JS.
+  - `release` below the floor skips its `WeakMap.delete` and still releases the native side.
+    The stale entry is harmless: `registerObject` finds the dead handle missing from
+    `byHandle_` and makes a new one, and handles are never reused.
+  - The other entries into V8 (`registerObject`, the argument views, the `then` and getter
+    lookups, reading an exception, `napi_throw_*`) are not guarded. They run next to a
+    guarded call or inside a bound function's own frame.
+- Side effect: measuring commits the thread's stack down to V8's limit, so a thread that
+  had used about 90 KB holds about 988 KB from then on. A worker's committed stack grows to
+  its own limit.
+
 ### Building WASM without Emscripten
 
 `build_files/wasm-clang.cmake` (the `wasm` preset) builds with a stock clang and

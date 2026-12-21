@@ -26,6 +26,15 @@
 
 #include <cstdint>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+/** The address of the calling function's frame, for comparing stack depth. Not the
+ * address of a local, which a sanitizer may move off the stack. */
+#define LSTL_FRAME_ADDRESS() (static_cast<const void *>(_AddressOfReturnAddress()))
+#else
+#define LSTL_FRAME_ADDRESS() (static_cast<const void *>(__builtin_frame_address(0)))
+#endif
+
 namespace litestl::binding::foreign {
 
 using Handle = uint32_t;
@@ -40,7 +49,8 @@ using Handle = uint32_t;
  *
  * Refused before reaching the host: reference returns, ReturnPolicy::Owned returns, and
  * calls off the host's thread (it doesn't proxy: that thread may be waiting on the
- * caller).
+ * caller). Also refused when this frame is below stackFloor(): the script's engine would
+ * run out of stack, and some engines abort the process then.
  */
 bool call(Handle h, const types::Method *m, void **args, void *ret, util::string *error);
 
@@ -57,11 +67,24 @@ struct Host {
                util::string *error);
   void (*release)(void *ctx, Handle h);
   void *ctx;
+  /** The lowest stack address at which the host's engine still runs script on this
+   * thread, or null for none. Read by setHost(); see stackFloor(). */
+  const void *stackFloor = nullptr;
 };
 
 /** Installs `host` for the calling thread (null restores the default). The host must
  * outlive its installation. */
 void setHost(const Host *host);
 const Host *host();
+
+/**
+ * The calling thread's stack floor: call() refuses, and a host should not enter its
+ * engine, below it. Null when there is none (no host, a host that has none, the WASM
+ * hosts). Compare against LSTL_FRAME_ADDRESS(): the stack grows down.
+ */
+const void *stackFloor();
+/** Replaces the calling thread's floor (null turns the guard off). setHost() resets it
+ * to the new host's. For hosts that learn it late, and for tests. */
+void setStackFloor(const void *floor);
 
 } // namespace litestl::binding::foreign

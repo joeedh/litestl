@@ -10,6 +10,7 @@ namespace litestl::binding::foreign {
 namespace {
 
 thread_local const Host *t_host = nullptr;
+thread_local const void *t_floor = nullptr;
 
 #if defined(__EMSCRIPTEN__)
 
@@ -61,6 +62,17 @@ bool fail(util::string *error, const char *what, const types::Method *m)
 void setHost(const Host *h)
 {
   t_host = h;
+  t_floor = h ? h->stackFloor : nullptr;
+}
+
+const void *stackFloor()
+{
+  return t_floor;
+}
+
+void setStackFloor(const void *floor)
+{
+  t_floor = floor;
 }
 
 const Host *host()
@@ -77,6 +89,9 @@ bool call(Handle h, const types::Method *m, void **args, void *ret, util::string
     return fail(error, "a foreign method can't return an owned pointer", m);
   }
   if (t_host) {
+    if (t_floor && LSTL_FRAME_ADDRESS() < t_floor) {
+      return fail(error, "too little stack left to call into a script", m);
+    }
     return t_host->call(t_host->ctx, h, m, args, ret, error);
   }
 #ifdef LSTL_HAS_JS_HOST

@@ -13,7 +13,7 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <pthread.h>
-#elif defined(__linux__)
+#elif defined(__linux__) && defined(__GLIBC__)
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -29,18 +29,23 @@ namespace {
 /* The measuring stops this far above the end of the real stack, whatever V8 thinks. */
 constexpr uintptr_t kRealStackMargin = 64 * 1024;
 
-/* A JS function that recurses until V8 throws RangeError. The frame that survives last
- * catches it and calls `rec` once; `chk` is asked every 32 frames whether the real stack
- * is nearly gone, and ends the recursion when it says so. */
+/* A strict JS function that recurses until V8 throws RangeError. The frame that survives
+ * last catches it and calls `rec` once; `chk` is asked every 32 frames whether the real
+ * stack is nearly gone, and ends the recursion when it says so. Strict, so that no
+ * accessor on Error.stackTraceLimit can reach `rec` and `chk` through `.caller`; those
+ * hold a pointer to a stack object. Failing to set or restore the limit is ignored. */
 const char kScript[] =
+    "'use strict';"
     "(function (rec, chk) {"
-    "  var saved = Error.stackTraceLimit, n = 0;"
-    "  Error.stackTraceLimit = 0;"
+    "  var saved, set = false, n = 0;"
+    "  try { saved = Error.stackTraceLimit; Error.stackTraceLimit = 0; set = true; }"
+    "  catch (e) {}"
     "  function f() {"
     "    if ((++n & 31) === 0 && chk()) return;"
     "    try { f(); } catch (e) { rec(); }"
     "  }"
-    "  try { f(); } catch (e) { rec(); } finally { Error.stackTraceLimit = saved; }"
+    "  try { f(); } catch (e) { rec(); }"
+    "  finally { if (set) { try { Error.stackTraceLimit = saved; } catch (e) {} } }"
     "})";
 
 struct Probe {
@@ -96,7 +101,9 @@ bool threadStackBounds(const void **low, const void **high)
   *low = reinterpret_cast<const void *>(lo);
   *high = reinterpret_cast<const void *>(hi);
   return lo && hi > lo;
-#elif defined(__linux__)
+#elif defined(__linux__) && defined(__GLIBC__)
+  /* Only glibc: musl's pthread_getattr_np reports just the mapped part of the main
+   * thread's stack, which would put the floor far too high. Other libcs have no bounds. */
   pthread_attr_t attr;
   if (pthread_getattr_np(pthread_self(), &attr) != 0) {
     return false;
@@ -134,7 +141,6 @@ __attribute__((noinline))
 #endif
 const void *measureStackFloor(napi_env env)
 {
-  const void *atEntry = LSTL_FRAME_ADDRESS();
   const void *low = nullptr, *high = nullptr;
   if (!threadStackBounds(&low, &high)) {
     return nullptr;
@@ -143,15 +149,16 @@ const void *measureStackFloor(napi_env env)
   bool pending = false;
   napi_is_exception_pending(env, &pending);
   if (pending) {
-    return atEntry;
+    return nullptr;
   }
 
   Probe probe;
   probe.realEnd = reinterpret_cast<uintptr_t>(low) + kRealStackMargin;
   napi_value src, script, recFn, chkFn, undef, ignored;
   napi_get_undefined(env, &undef);
-  /* A script that can't be compiled or run (the stack is nearly gone) leaves the floor
-   * at this frame, which is as far down as we know JS runs. */
+  /* With little stack left the first call into the script throws, and the script's
+   * outer catch records a floor a little below this frame. If nothing was recorded (a
+   * failed N-API call, a script that threw before recursing) there is no floor. */
   if (napi_create_string_utf8(env, kScript, sizeof(kScript) - 1, &src) == napi_ok &&
       napi_run_script(env, src, &script) == napi_ok &&
       napi_create_function(env, "rec", NAPI_AUTO_LENGTH, record, &probe, &recFn) ==
@@ -167,7 +174,7 @@ const void *measureStackFloor(napi_env env)
     napi_value e;
     napi_get_and_clear_last_exception(env, &e);
   }
-  return probe.floor ? probe.floor : atEntry;
+  return probe.floor;
 }
 
 } // namespace litestl::binding::napi

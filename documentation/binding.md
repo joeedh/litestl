@@ -652,11 +652,18 @@ call means: coredcc's `ForeignDispatcher` maps its slots to method descriptors.
     frames compares the frame address with the thread's real stack end
     (`GetCurrentThreadStackLimits`, `pthread_getattr_np`, `pthread_get_stackaddr_np`). Within
     64 KB of it the recursion stops, and that address is the floor.
-  - **No way to find the real stack** on a platform: nothing is measured and there is no
-    floor, so the guards are off.
-  - **Too little stack to measure** (the addon is loaded deep in a call stack, and V8 can't
-    compile or run the script): the script returns without calling the native function, and
-    the floor is the frame address at install.
+  - **No way to find the real stack**: nothing is measured and there is no floor, so the
+    guards are off. That is every platform but Windows, macOS and Linux with glibc; musl's
+    `pthread_getattr_np` reports only the mapped part of the main thread's stack, which
+    would put the floor far too high.
+  - **Too little stack to measure** (the addon is loaded deep in a call stack): the first
+    call into the script throws, and its outer catch records a floor about 2 KB below the
+    measuring frame.
+  - **Anything else that stops the measuring** (an exception already pending, a failed N-API
+    call, a script that threw before recursing): nothing was recorded, so there is no floor.
+    A floor is never guessed.
+- The script is strict, so an accessor installed on `Error.stackTraceLimit` can't reach the
+  native callbacks through `.caller`. A getter or setter that throws there is ignored.
 - What it refuses:
   - `foreign::call` below the floor fails with "too little stack left to call into a script
     (method)", through the usual `error` out-parameter, without entering JS.

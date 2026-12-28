@@ -4,6 +4,7 @@
 #include "binding_struct.h"
 #include "binding_utils.h"
 #include "../util/vector.h"
+#include "join_parts.h"
 
 #include <new>
 #include <tuple>
@@ -45,12 +46,12 @@ struct Constructor : public BindingBase {
         return *this;
       } else if (param.name == argName) {
         printf("%s",
-               std::format("arg {} not a pointer in method {}", argName, name).c_str());
+               litestl::binding::joinParts({"arg ", argName, " not a pointer in method ", name}).c_str());
         abort();
       }
     }
 
-    printf("%s", std::format("arg {} not found in method {}", argName, name).c_str());
+    printf("%s", litestl::binding::joinParts({"arg ", argName, " not found in method ", name}).c_str());
     abort();
   }
   virtual size_t getSize() const override

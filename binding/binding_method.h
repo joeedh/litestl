@@ -4,9 +4,10 @@
 #include "binding_number.h"
 #include "binding_utils.h"
 #include "../util/vector.h"
+#include "join_parts.h"
 
 #include <cstdlib>
-#include <format>
+#include <string>
 #include <new>
 #include <span>
 #include <tuple>
@@ -78,7 +79,7 @@ struct Method : public BindingBase {
       p->isNonNull = true;
       returnType = p;
     } else {
-      printf("%s", std::format("return type not a pointer in method {}", name).c_str());
+      printf("%s", litestl::binding::joinParts({"return type not a pointer in method ", name}).c_str());
       abort();
     }
     return *this;
@@ -96,12 +97,12 @@ struct Method : public BindingBase {
         return *this;
       } else if (param.name == argName) {
         printf("%s",
-               std::format("arg {} not a pointer in method {}", argName, name).c_str());
+               litestl::binding::joinParts({"arg ", argName, " not a pointer in method ", name}).c_str());
         abort();
       }
     }
 
-    printf("%s", std::format("arg {} not found in method {}", argName, name).c_str());
+    printf("%s", litestl::binding::joinParts({"arg ", argName, " not found in method ", name}).c_str());
     abort();
   }
 
@@ -112,11 +113,9 @@ struct Method : public BindingBase {
     if (argNames.size() != params.size()) {
       printf(
           "%s\n",
-          std::format(
-              "number of argNames ({}) does not match number of args ({}) in method {}",
-              argNames.size(),
-              params.size(),
-              name)
+          litestl::binding::joinParts({"number of argNames (", std::to_string(argNames.size()),
+                                ") does not match number of args (", std::to_string(params.size()),
+                                ") in method ", name})
               .c_str());
       abort();
     }
@@ -132,7 +131,7 @@ struct Method : public BindingBase {
   {
     if (!returnType || returnType->type != BindingType::Pointer) {
       printf("%s\n",
-             std::format("returnsOwned: {} does not return a pointer", name).c_str());
+             litestl::binding::joinParts({"returnsOwned: ", name, " does not return a pointer"}).c_str());
       abort();
     }
     returnPolicy = ReturnPolicy::Owned;
@@ -332,7 +331,7 @@ template <typename R, typename Call> void storeReturn(void *ret, Call &&call)
 template <typename Tuple, size_t... I>
 void fillParamsImpl(util::Vector<types::MethodParam> &out, std::index_sequence<I...>)
 {
-  (out.append(types::MethodParam{string(std::format("arg{}", I + 1).c_str()),
+  (out.append(types::MethodParam{string(("arg" + std::to_string(I + 1)).c_str()),
                                  bindParam<std::tuple_element_t<I, Tuple>>(),
                                  std::is_rvalue_reference_v<std::tuple_element_t<I, Tuple>>}),
    ...);

@@ -7,9 +7,7 @@
 #include <atomic>
 #include <compare>
 #include <cstring>
-#include <format>
 #include <iterator>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -683,18 +681,6 @@ public:
     return const_iterator(this, size_);
   }
 
-  size_t search(std::regex re) const
-  {
-    std::match_results<const_iterator> m;
-    bool result = std::regex_search(begin(), end(), m, re);
-
-    if (!result) {
-      return -1;
-    }
-
-    return size_t(m[0].first - data_);
-  }
-
   bool contains(const String &b) const
   {
     size_t j = 0;
@@ -786,13 +772,3 @@ static_assert(std::random_access_iterator<detail::StringIter<const string, const
 // static_assert(std::random_access_iterator<detail::StringIter<const char, const char>>);
 
 } // namespace litestl::util
-
-template <typename T>
-struct std::formatter<litestl::util::String<T>, T> : std::formatter<T> {
-  auto format(litestl::util::String<T> const &s, format_context &ctx) const
-  {
-    auto str = std::basic_string<T>(s.begin(), s.end());
-    const auto formatter = std::formatter<std::basic_string<T>>();
-    return formatter.format(str, ctx);
-  }
-};

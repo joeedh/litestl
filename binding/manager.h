@@ -4,6 +4,7 @@
 #include "../util/map.h"
 #include "../util/string.h"
 #include "../util/vector.h"
+#include "join_parts.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -136,7 +137,7 @@ struct BindingManager {
     string key = m->buildFullName();
     if (bindings.contains(key)) {
       printf("%s\n",
-             std::format("binding: function {} registered twice", key).c_str());
+             litestl::binding::joinParts({"binding: function ", key, " registered twice"}).c_str());
       abort();
     }
     bindings.add(key, m);
@@ -158,12 +159,10 @@ struct BindingManager {
         if (group.size() > 1 && (m->templateParams.size() == 0 || m->name != first->name))
         {
           if (error) {
-            *error = string(std::format("binding: functions {} and {} share the JS name {}; "
-                                        "rename one with setJsName()",
-                                        first->buildFullName(),
-                                        m == first ? group[1]->buildFullName()
-                                                   : m->buildFullName(),
-                                        first->qualifiedJsName())
+            *error = string(litestl::binding::joinParts({"binding: functions ", first->buildFullName(), " and ",
+                                         m == first ? group[1]->buildFullName() : m->buildFullName(),
+                                         " share the JS name ", first->qualifiedJsName(),
+                                         "; rename one with setJsName()"})
                                 .c_str());
           }
           return false;

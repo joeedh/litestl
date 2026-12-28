@@ -13,7 +13,9 @@ set(SRC
   PUBLIC binding_dispatch.h
   PUBLIC manager.h
   PUBLIC foreign.h
+  PUBLIC join_parts.h
   binding.cc
+  join_parts.cc
   foreign.cc
 )
 

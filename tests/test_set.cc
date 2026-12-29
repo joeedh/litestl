@@ -7,7 +7,7 @@
 
 test_init;
 
-int test_remove()
+static int test_remove()
 {
   using namespace litestl::util;
   Random rand;
@@ -40,7 +40,7 @@ int test_remove()
  * heavy interleaved add/remove drives tombstone creation, reclamation, and
  * rehashes. The live set (via iteration) must match the model and the internal
  * invariants (ctrl == h2, live count, cloned tail) must hold. */
-int test_high_load_churn()
+static int test_high_load_churn()
 {
   using namespace litestl::util;
   Random rand;
@@ -85,7 +85,7 @@ int test_high_load_churn()
 /* A near-group-width inline table (static_size_logical=1) keeps probing wrapping
  * through the cloned tail. Fill past the inline group, remove and re-add, and
  * verify lookups + invariants survive the wrap and inline→heap transition. */
-int test_tiny_table_wrap()
+static int test_tiny_table_wrap()
 {
   using namespace litestl::util;
   int retval = 0;
@@ -117,7 +117,7 @@ int test_tiny_table_wrap()
 }
 
 /* Pointer keys exercise hash(T*) (shifted pointer) run through mixHash. */
-int test_pointer_keys()
+static int test_pointer_keys()
 {
   using namespace litestl::util;
   int retval = 0;

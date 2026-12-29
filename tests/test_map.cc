@@ -6,7 +6,7 @@
 
 test_init;
 
-int test_remove()
+static int test_remove()
 {
   using namespace litestl::util;
   Random rand;
@@ -40,7 +40,7 @@ int test_remove()
  * same key (so remove() left a phantom behind). A small key range forces dense
  * collisions and tombstone reuse; after every op we assert the map holds each
  * present key exactly once. */
-int test_no_duplicate_keys()
+static int test_no_duplicate_keys()
 {
   using namespace litestl::util;
   Random rand;
@@ -95,7 +95,7 @@ int test_no_duplicate_keys()
  * double-freeing a heap table and dangling on an inline one; the copy ctor
  * assigned into unconstructed cells. A non-trivial value type (Vector) forces the
  * construct-don't-memcpy paths, and n=4 vs n=400 covers inline vs heap storage. */
-int test_move_copy()
+static int test_move_copy()
 {
   using namespace litestl::util;
   int retval = 0;
@@ -150,7 +150,7 @@ int test_move_copy()
  * keeping the heap capacity_, so later appends overflowed into the neighboring
  * Pair — and a subsequent rehash stole the inline pointer into the freed old
  * table (use-after-free). Mimics the triage weld-grid usage pattern. */
-int test_rehash_bucket_overflow()
+static int test_rehash_bucket_overflow()
 {
   using namespace litestl::util;
   int retval = 0;
@@ -192,7 +192,7 @@ int test_rehash_bucket_overflow()
 
 /* Regression: operator[] left simple (int/pointer/float) values uninitialized
  * on first insert, so counting patterns like map[k]++ started from garbage. */
-int test_operator_brackets_init()
+static int test_operator_brackets_init()
 {
   using namespace litestl::util;
   int retval = 0;
@@ -215,7 +215,7 @@ int test_operator_brackets_init()
  * repeated rehashes. After each op the iterated live set must match the model
  * exactly and the internal invariants (ctrl == h2, live count, cloned tail) must
  * hold. */
-int test_high_load_churn()
+static int test_high_load_churn()
 {
   using namespace litestl::util;
   Random rand;
@@ -262,7 +262,7 @@ int test_high_load_churn()
  * keeps probing wrapping through the cloned tail constantly. Fill it past the
  * inline capacity, remove and re-add, and verify lookups + invariants survive
  * the wrap and the inline→heap transition. */
-int test_tiny_table_wrap()
+static int test_tiny_table_wrap()
 {
   using namespace litestl::util;
   int retval = 0;
@@ -301,7 +301,7 @@ int test_tiny_table_wrap()
 
 /* Pointer keys exercise hash(T*) (shifted pointer) run through mixHash. Use the
  * addresses of distinct heap-ish objects as keys. */
-int test_pointer_keys()
+static int test_pointer_keys()
 {
   using namespace litestl::util;
   int retval = 0;
@@ -337,7 +337,7 @@ int test_pointer_keys()
 
 /* lookup_ptr on a const map: the same slot as the mutable overload, and
  * nullptr for a missing or removed key */
-int test_const_lookup_ptr()
+static int test_const_lookup_ptr()
 {
   using namespace litestl::util;
   int retval = 0;

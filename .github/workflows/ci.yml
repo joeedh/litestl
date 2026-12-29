@@ -125,7 +125,7 @@ jobs:
       - name: Build native fixture
         run: |
           cmake -S litestl -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "-DLITESTL_CONFORMANCE_WASM=$PWD/build-wasm/tests/bindings/binding_fixture_wasm.wasm"
-          cmake --build build --target binding_fixture_napi binding_fixture_gen_ts test_binding_functions.cc_out --parallel 4
+          cmake --build build --target binding_fixture_napi binding_fixture_gen_ts litestl_tests_binding --parallel 4
 
       - name: Test
         working-directory: build

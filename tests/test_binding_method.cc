@@ -9,7 +9,7 @@ test_init;
 using namespace litestl;
 using namespace litestl::binding;
 
-struct Foo {
+struct MethodFoo {
   int counter = 0;
 
   int add(int a, int b)
@@ -28,13 +28,13 @@ struct Foo {
     counter += n;
   }
 
-  static binding::types::Struct<Foo> *defineBindings()
+  static binding::types::Struct<MethodFoo> *defineBindings()
   {
     // tell allocator the binding system's allocations are not leaks
     alloc::PermanentGuard guard;
 
     using binding::types::Struct;
-    Struct<Foo> *st = new Struct<Foo>("test::Foo", sizeof(Foo));
+    Struct<MethodFoo> *st = new Struct<MethodFoo>("test::Foo", sizeof(MethodFoo));
     BIND_STRUCT_METHOD(st, add, MARGS("a", "b"));
     BIND_STRUCT_METHOD(st, sum, MARGS());
     BIND_STRUCT_METHOD(st, bump, MARGS("n"));
@@ -42,8 +42,8 @@ struct Foo {
   }
 };
 
-/* Redefines `add` and adds `twice`; inherits `sum` and `bump` from Foo. */
-struct Bar : Foo {
+/* Redefines `add` and adds `twice`; inherits `sum` and `bump` from MethodFoo. */
+struct Bar : MethodFoo {
   int add(int a, int b)
   {
     return a + b + 1;
@@ -66,7 +66,7 @@ struct Bar : Foo {
 
 static void test_inherit()
 {
-  auto *parent = Foo::defineBindings();
+  auto *parent = MethodFoo::defineBindings();
   auto *child = Bar::defineBindings();
   child->inherit(parent);
 
@@ -82,7 +82,7 @@ static void test_inherit()
 int main()
 {
   test_inherit();
-  const auto *base = Foo::defineBindings();
+  const auto *base = MethodFoo::defineBindings();
   test_assert(base->type == BindingType::Struct);
   test_assert(base->methods.size() == 3);
 
@@ -106,7 +106,7 @@ int main()
   test_assert(mBump->returnType == nullptr);
   test_assert(mBump->params.size() == 1);
 
-  Foo f;
+  MethodFoo f;
 
   {
     int a = 3, b = 4, ret = 0;

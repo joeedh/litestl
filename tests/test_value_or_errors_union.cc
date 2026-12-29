@@ -27,13 +27,13 @@ MethodErrors parseMethod(bool good, bool stmt)
 
 /* non-trivial payload, to check destruction */
 static int live = 0;
-struct Tracked {
+struct TrackedPayload {
   std::string s;
-  Tracked(std::string v) : s(std::move(v)) { live++; }
-  Tracked(Tracked &&o) noexcept : s(std::move(o.s)) { live++; }
-  ~Tracked() { live--; }
+  TrackedPayload(std::string v) : s(std::move(v)) { live++; }
+  TrackedPayload(TrackedPayload &&o) noexcept : s(std::move(o.s)) { live++; }
+  ~TrackedPayload() { live--; }
 };
-using TrackedResult = ValueOrErrors<Tracked, "test.tracked", "Nope">;
+using TrackedResult = ValueOrErrors<TrackedPayload, "test.tracked", "Nope">;
 
 int main()
 {
@@ -59,7 +59,7 @@ int main()
 
   /* move semantics + destruction */
   {
-    auto t = TrackedResult::ok(Tracked{"hello"});
+    auto t = TrackedResult::ok(TrackedPayload{"hello"});
     assert(live == 1);
     auto t2 = std::move(t);
     assert(t2->s == "hello");

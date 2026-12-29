@@ -22,6 +22,7 @@ function strip(text) {
 export function definitions(source) {
   const text = strip(source)
   const found = []
+  const hidden = new Set() // types in unnamed namespaces: a template specialized for one is this file's own
   const scopes = [] // each open brace: {kind: 'namespace' | 'hidden' | 'body', name}
   let head = ''
   let line = 1
@@ -39,8 +40,9 @@ export function definitions(source) {
       } else if (/^extern ""$/.test(h)) {
         scopes.push({kind: 'namespace', name: ''})
       } else {
+        const type = /^(?:template ?<.*> ?)?(?:struct|class|union|enum(?: class| struct)?)\b(?: alignas ?\([^)]*\))? ([\w:]+(?: ?<[^{]*>)?)/.exec(h)
+        if (type && !open()) hidden.add(type[1])
         if (open()) {
-          const type = /^(?:template ?<.*> ?)?(?:struct|class|union|enum(?: class| struct)?)\b(?: alignas ?\([^)]*\))? ([\w:]+(?: ?<[^{]*>)?)/.exec(h)
           const shared = /^(?:template\b|.*\b(?:inline|consteval)\b)|^(?:\w+ )*constexpr\b.*\(/.test(h) && !/\bstatic\b/.test(h)
           if (type && !/^[^:]*\) ?(?:const)?$/.test(h.slice(type[0].length))) add(type[1])
           else if (shared) add(h.replace(/^template ?<.*?> /, '').replace(/ ?(?:const|noexcept|override)?$/, ''))
@@ -58,7 +60,7 @@ export function definitions(source) {
       head += c
     }
   }
-  return found
+  return found.filter(([name]) => !(/<(.*)>$/.exec(name)?.[1].match(/\w+/g) ?? []).some((word) => hidden.has(word)))
 }
 
 let clashes = 0

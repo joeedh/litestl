@@ -3,9 +3,10 @@
 // Finds names that two test files of one executable define differently (build_files/test_group.cmake). The linker reports
 // functions that clash, but of inline functions, templates and the methods of structs it keeps one without a word,
 // and the other file's test then runs code that isn't its own. So such a name has to be in an unnamed namespace, or
-// be static. This reads the source text: definitions at namespace scope, outside every unnamed namespace.
-import {readFileSync} from 'node:fs'
-import {basename} from 'node:path'
+// be static. This reads the source text: definitions at namespace scope, outside every unnamed namespace,
+// in the test files and in the headers of the tests that they include.
+import {existsSync, readFileSync} from 'node:fs'
+import {basename, dirname, resolve, sep} from 'node:path'
 
 // Blanks out comments, strings and preprocessor lines, and keeps the line breaks.
 function strip(text) {
@@ -56,11 +57,37 @@ export function definitions(source) {
     } else if (c === ';') {
       head = ''
     } else {
-      if (!head.trim()) headLine = line
-      head += c
+      if (!head) headLine = line
+      if (head || c.trim()) head += c
     }
   }
   return found.filter(([name]) => !(/<(.*)>$/.exec(name)?.[1].match(/\w+/g) ?? []).some((word) => hidden.has(word)))
+}
+
+// What a file defines, and the headers of the tests (in a folder named `tests`) that it includes by a quoted path: one
+// relative to the file, to a folder above it, or to the `tests` folder.
+const kept = new Map()
+function read(file) {
+  let r = kept.get(file)
+  if (!r) {
+    const text = readFileSync(file, 'utf8')
+    r = {names: definitions(text), includes: []}
+    kept.set(file, r)
+    for (const [, name] of text.matchAll(/^[ \t]*#[ \t]*include[ \t]+"([^"\n]+)"/gm)) {
+      let dir = dirname(file)
+      while (dir.split(sep).includes('tests') && !existsSync(resolve(dir, name))) dir = dirname(dir)
+      if (dir.split(sep).includes('tests')) r.includes.push(resolve(dir, name))
+    }
+  }
+  return r
+}
+
+// Adds a file and all that it includes.
+function collect(file, found) {
+  if (!found.has(file)) {
+    found.add(file)
+    for (const header of read(file).includes) collect(header, found)
+  }
 }
 
 let clashes = 0
@@ -68,15 +95,20 @@ let files = 0
 for (const list of process.argv.slice(2)) {
   const group = basename(list, '.files')
   const seen = new Map()
-  for (const file of readFileSync(list, 'utf8').split('\n').filter((f) => f.endsWith('.cc'))) {
+  const parts = new Set()
+  // (CMake writes the lists with CR LF on Windows)
+  for (const file of readFileSync(list, 'utf8').split(/\r?\n/).filter((f) => f.endsWith('.cc'))) {
     files++
-    for (const [name, line] of definitions(readFileSync(file, 'utf8'))) {
+    collect(resolve(file), parts)
+  }
+  for (const part of parts) {
+    for (const [name, line] of read(part).names) {
       const first = seen.get(name)
-      if (first && first.file !== file) {
+      if (first && first.file !== part) {
         clashes++
-        console.log(`${file}:${line}: ${name} is also defined in ${first.file}:${first.line} (${group})`)
+        console.log(`${part}:${line}: ${name} is also defined in ${first.file}:${first.line} (${group})`)
       } else if (!first) {
-        seen.set(name, {file, line})
+        seen.set(name, {file: part, line})
       }
     }
   }

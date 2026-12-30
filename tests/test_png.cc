@@ -43,7 +43,7 @@ static uint32_t get32be(const uint8_t *p)
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
 }
 
-struct Decoded {
+struct DecodedPng {
   int width = 0, height = 0, channels = 0;
   int idats = 0, blocks = 0;
   Vector<uint8_t> pixels;
@@ -61,7 +61,7 @@ static bool reject(const char *why)
 
 /* Accepts only what png.h should produce: 8-bit, non-interlaced, stored
  * deflate blocks, filter type 0. Every CRC and the Adler-32 are checked. */
-static bool decode(const uint8_t *png, size_t n, Decoded &d)
+static bool decode(const uint8_t *png, size_t n, DecodedPng &d)
 {
   static const uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
   if (n < 8 || memcmp(png, kSig, 8) != 0) {
@@ -255,7 +255,7 @@ static void test_round_trips()
       const uint64_t idats = (zbytes + png::kMaxIdatBytes - 1) / png::kMaxIdatBytes;
       test_assert(out.size() == 8 + 25 + 12 * idats + zbytes + 12);
 
-      Decoded d;
+      DecodedPng d;
       const bool ok = decode(out.data(), out.size(), d);
       if (!ok) {
         fprintf(stderr, "  %dx%d c=%d\n", w, h, c);
@@ -278,7 +278,7 @@ static void test_multi_idat()
   fill_random(pixels, size_t(w) * h * c, 99);
   Vector<uint8_t> out;
   test_assert(png::encode(pixels.data(), w, h, c, out));
-  Decoded d;
+  DecodedPng d;
   test_assert(decode(out.data(), out.size(), d));
   test_assert(d.idats == 2);
   test_assert(bytes_equal(d.pixels.data(), d.pixels.size(), pixels.data(), pixels.size()));
@@ -288,7 +288,7 @@ static void test_multi_idat()
   quiet_rejects = true;
   for (size_t at : flips) {
     out[int(at)] ^= 0x10;
-    Decoded bad;
+    DecodedPng bad;
     test_assert(!decode(out.data(), out.size(), bad));
     out[int(at)] ^= 0x10;
   }

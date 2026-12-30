@@ -10,23 +10,23 @@ test_init;
 using namespace litestl;
 using namespace litestl::binding;
 
-struct Foo {
+struct ConstructorFoo {
   int a;
   int b;
 
-  Foo() : a(0), b(0)
+  ConstructorFoo() : a(0), b(0)
   {
   }
-  Foo(int x, int y) : a(x), b(y)
+  ConstructorFoo(int x, int y) : a(x), b(y)
   {
   }
 
-  static binding::types::Struct<Foo> *defineBindings()
+  static binding::types::Struct<ConstructorFoo> *defineBindings()
   {
     alloc::PermanentGuard guard;
 
     using binding::types::Struct;
-    Struct<Foo> *st = new Struct<Foo>("test::Foo", sizeof(Foo));
+    Struct<ConstructorFoo> *st = new Struct<ConstructorFoo>("test::Foo", sizeof(ConstructorFoo));
     BIND_STRUCT_DEFAULT_CONSTRUCTOR(st);
     BIND_STRUCT_CONSTRUCTOR(st, "main", int, int);
     return st;
@@ -35,7 +35,7 @@ struct Foo {
 
 int main()
 {
-  const auto *base = Foo::defineBindings();
+  const auto *base = ConstructorFoo::defineBindings();
   test_assert(base->type == BindingType::Struct);
   test_assert(base->constructors.size() == 2);
 
@@ -52,23 +52,23 @@ int main()
   test_assert(cTwoArg->params[1].type->type == BindingType::Number);
 
   {
-    alignas(Foo) char buf[sizeof(Foo)];
+    alignas(ConstructorFoo) char buf[sizeof(ConstructorFoo)];
     cDefault->thunk(buf, nullptr);
-    Foo *f = reinterpret_cast<Foo *>(buf);
+    ConstructorFoo *f = reinterpret_cast<ConstructorFoo *>(buf);
     test_assert(f->a == 0);
     test_assert(f->b == 0);
-    f->~Foo();
+    f->~ConstructorFoo();
   }
 
   {
-    alignas(Foo) char buf[sizeof(Foo)];
+    alignas(ConstructorFoo) char buf[sizeof(ConstructorFoo)];
     int x = 11, y = 22;
     void *args[] = {&x, &y};
     cTwoArg->thunk(buf, args);
-    Foo *f = reinterpret_cast<Foo *>(buf);
+    ConstructorFoo *f = reinterpret_cast<ConstructorFoo *>(buf);
     test_assert(f->a == 11);
     test_assert(f->b == 22);
-    f->~Foo();
+    f->~ConstructorFoo();
   }
 
   return test_end();

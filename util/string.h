@@ -545,6 +545,18 @@ public:
     data_[size_] = 0;
     return *this;
   }
+  /* `len` elements of b, null ones too. b must not point into this string. */
+  String &append(const Char *b, size_t len)
+  {
+    if (len == 0) {
+      return *this;
+    }
+    ensure_size(size_ + int(len));
+    std::memcpy(static_cast<void *>(data_ + size_), b, len * sizeof(Char));
+    size_ += int(len);
+    data_[size_] = 0;
+    return *this;
+  }
   String &operator+=(const std::basic_string<Char> &b)
   {
     operator+=(String(b.c_str()));

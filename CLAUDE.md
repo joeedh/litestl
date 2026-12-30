@@ -145,9 +145,13 @@ C++ reflection / type-description layer; see
   directly with one of the CMake presets here.
 - Tests use a small custom harness (`test_init`, `test_assert`,
   `test_end`) plus DTL (a diff utility, fetched via `FetchContent`).
-- File naming: `test_<thing>.cc` under `tests/`. Wire each new test
-  through `tests/CMakeLists.txt` with the `test(<file>.cc, <extra_lib>)`
-  macro.
+- File naming: `test_<thing>.cc` under `tests/`, with its own `main()`. Wire each new test
+  through `tests/CMakeLists.txt` with `test(<file>.cc <group> [libs...])`. The files of a
+  group make one executable, `litestl_tests_<group>`; the ctest `<file>.cc_out` runs
+  `litestl_tests_<group> <test_name>`. Don't add an executable for a test file.
+  - `build_files/test_group.cmake` does this, for hosts too (`litestl_group_test`). Put a
+    test file's types and helpers in an unnamed namespace: `check_litestl_test_groups` fails on
+    a type or inline function that two files of a group define.
 - Randomized suites: include `test_harness.h` (`test::cases(n)` scales with
   `LITESTL_TEST_SCALE`; `test::FailureLog` counts failures in bulk loops and
   asserts once). Generate inputs with `splitmix64.h`, not `litestl::rng`, and

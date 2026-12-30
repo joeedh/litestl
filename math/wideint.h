@@ -29,9 +29,7 @@
     defined(_M_X64) && !defined(_M_ARM64EC)
 #define LITESTL_HAVE_UMUL128 1
 extern "C" unsigned __int64 _umul128(unsigned __int64, unsigned __int64, unsigned __int64 *);
-extern "C" unsigned char _addcarry_u64(unsigned char, unsigned __int64, unsigned __int64, unsigned __int64 *);
-extern "C" unsigned char _subborrow_u64(unsigned char, unsigned __int64, unsigned __int64, unsigned __int64 *);
-#pragma intrinsic(_umul128, _addcarry_u64, _subborrow_u64)
+#pragma intrinsic(_umul128)
 #else
 #define LITESTL_HAVE_UMUL128 0
 #endif
@@ -137,15 +135,6 @@ template <int N> struct WideInt {
   constexpr WideInt operator+(const WideInt &b) const
   {
     WideInt r;
-#if LITESTL_HAVE_UMUL128 && !defined(LITESTL_NO_CARRY)
-    if (!std::is_constant_evaluated()) {
-      unsigned char c = 0;
-      for (int i = 0; i < N; i++) {
-        c = _addcarry_u64(c, w[i], b.w[i], &r.w[i]);
-      }
-      return r;
-    }
-#endif
     uint64_t carry = 0;
     for (int i = 0; i < N; i++) {
       const uint64_t s = w[i] + b.w[i];
@@ -173,15 +162,6 @@ template <int N> struct WideInt {
   constexpr WideInt operator-(const WideInt &b) const
   {
     WideInt r;
-#if LITESTL_HAVE_UMUL128 && !defined(LITESTL_NO_CARRY)
-    if (!std::is_constant_evaluated()) {
-      unsigned char c = 0;
-      for (int i = 0; i < N; i++) {
-        c = _subborrow_u64(c, w[i], b.w[i], &r.w[i]);
-      }
-      return r;
-    }
-#endif
     uint64_t borrow = 0;
     for (int i = 0; i < N; i++) {
       const uint64_t d = w[i] - b.w[i];

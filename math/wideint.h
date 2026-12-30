@@ -7,8 +7,9 @@
  * There is deliberately no division (predicates don't need it, and it avoids
  * __divti3 link dependencies on MSVC-ABI clang).
  *
- * Two implementations of the 64x64->128 product are always compiled:
- * detail::portable (32-bit halves) and, when available, unsigned __int128.
+ * The 64x64->128 product is detail::portable (32-bit halves), always
+ * compiled, and detail::fast where there is one: unsigned __int128, or cl's
+ * _umul128 (x64; it isn't constexpr, so constants take the portable one).
  * LITESTL_NO_INT128 forces the portable one everywhere. The struct layout
  * never depends on that choice. */
 
@@ -22,6 +23,17 @@
 #define LITESTL_HAVE_INT128 1
 #else
 #define LITESTL_HAVE_INT128 0
+#endif
+
+#if !LITESTL_HAVE_INT128 && !defined(LITESTL_NO_INT128) && defined(_MSC_VER) &&              \
+    defined(_M_X64) && !defined(_M_ARM64EC)
+#define LITESTL_HAVE_UMUL128 1
+extern "C" unsigned __int64 _umul128(unsigned __int64, unsigned __int64, unsigned __int64 *);
+extern "C" unsigned char _addcarry_u64(unsigned char, unsigned __int64, unsigned __int64, unsigned __int64 *);
+extern "C" unsigned char _subborrow_u64(unsigned char, unsigned __int64, unsigned __int64, unsigned __int64 *);
+#pragma intrinsic(_umul128, _addcarry_u64, _subborrow_u64)
+#else
+#define LITESTL_HAVE_UMUL128 0
 #endif
 
 namespace litestl::math {
@@ -49,12 +61,21 @@ constexpr uint64_t umul64(uint64_t a, uint64_t b, uint64_t *hi)
   return uint64_t(p);
 }
 } // namespace fast
+#elif LITESTL_HAVE_UMUL128
+namespace fast {
+inline uint64_t umul64(uint64_t a, uint64_t b, uint64_t *hi)
+{
+  return _umul128(a, b, hi);
+}
+} // namespace fast
 #endif
 
 constexpr uint64_t umul64(uint64_t a, uint64_t b, uint64_t *hi)
 {
 #if LITESTL_HAVE_INT128
   return fast::umul64(a, b, hi);
+#elif LITESTL_HAVE_UMUL128
+  return std::is_constant_evaluated() ? portable::umul64(a, b, hi) : fast::umul64(a, b, hi);
 #else
   return portable::umul64(a, b, hi);
 #endif
@@ -116,6 +137,15 @@ template <int N> struct WideInt {
   constexpr WideInt operator+(const WideInt &b) const
   {
     WideInt r;
+#if LITESTL_HAVE_UMUL128 && !defined(LITESTL_NO_CARRY)
+    if (!std::is_constant_evaluated()) {
+      unsigned char c = 0;
+      for (int i = 0; i < N; i++) {
+        c = _addcarry_u64(c, w[i], b.w[i], &r.w[i]);
+      }
+      return r;
+    }
+#endif
     uint64_t carry = 0;
     for (int i = 0; i < N; i++) {
       const uint64_t s = w[i] + b.w[i];
@@ -143,6 +173,15 @@ template <int N> struct WideInt {
   constexpr WideInt operator-(const WideInt &b) const
   {
     WideInt r;
+#if LITESTL_HAVE_UMUL128 && !defined(LITESTL_NO_CARRY)
+    if (!std::is_constant_evaluated()) {
+      unsigned char c = 0;
+      for (int i = 0; i < N; i++) {
+        c = _subborrow_u64(c, w[i], b.w[i], &r.w[i]);
+      }
+      return r;
+    }
+#endif
     uint64_t borrow = 0;
     for (int i = 0; i < N; i++) {
       const uint64_t d = w[i] - b.w[i];

@@ -175,7 +175,8 @@ static_assert((Int128::from(INT64_MIN) * Int128::from(-1)).w[0] == uint64_t(1) <
 
 int main()
 {
-  printf("LITESTL_HAVE_INT128=%d scale=%" PRId64 "\n", LITESTL_HAVE_INT128, test::scale());
+  printf("LITESTL_HAVE_INT128=%d LITESTL_HAVE_UMUL128=%d scale=%" PRId64 "\n", LITESTL_HAVE_INT128,
+         LITESTL_HAVE_UMUL128, test::scale());
   test_mul64(1);
   test_ops<2>(2);
   test_ops<4>(3);

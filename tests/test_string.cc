@@ -70,5 +70,16 @@ int main(void)
     test_assert(moved.ends_with(string("tail")));
   }
 
+  {
+    string s = "ab";
+    s.append("c\0d", 3).append("", 0).append(nullptr, 0);
+    test_assert(s.size() == 5 && s[3] == 0 && s[4] == 'd' && s.c_str()[5] == 0);
+    string many;
+    for (int i = 0; i < 1000; i++) {
+      many.append(s.c_str(), s.size());
+    }
+    test_assert(many.size() == 5000 && many[4995] == 'a' && many[4999] == 'd' && many.c_str()[5000] == 0);
+  }
+
   return test_end();
 }

@@ -41,7 +41,7 @@ export function definitions(source) {
       } else if (/^extern ""$/.test(h)) {
         scopes.push({kind: 'namespace', name: ''})
       } else {
-        const type = /^(?:template ?<.*> ?)?(?:struct|class|union|enum(?: class| struct)?)\b(?: alignas ?\([^)]*\))? ([\w:]+(?: ?<[^{]*>)?)/.exec(h)
+        const type = /^(?:template ?<.*> ?)?(?:struct|class|union|enum(?: class| struct)?)\b(?: alignas ?\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))? ([\w:]+(?: ?<[^{]*>)?)/.exec(h)
         if (type && !open()) hidden.add(type[1])
         if (open()) {
           const shared = /^(?:template\b|.*\b(?:inline|consteval)\b)|^(?:\w+ )*constexpr\b.*\(/.test(h) && !/\bstatic\b/.test(h)
@@ -76,7 +76,8 @@ function read(file) {
     for (const [, name] of text.matchAll(/^[ \t]*#[ \t]*include[ \t]+"([^"\n]+)"/gm)) {
       let dir = dirname(file)
       while (dir.split(sep).includes('tests') && !existsSync(resolve(dir, name))) dir = dirname(dir)
-      if (dir.split(sep).includes('tests')) r.includes.push(resolve(dir, name))
+      const header = resolve(dir, name)
+      if (dirname(header).split(sep).includes('tests') && existsSync(header)) r.includes.push(header)
     }
   }
   return r
